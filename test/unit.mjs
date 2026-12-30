@@ -1,0 +1,84 @@
+/*
+ * ApiSheet · 纯函数单元测试（Node，无浏览器依赖）
+ * 覆盖：大整数保真、脱敏、cURL / fetch 生成、HAR 导出导入。
+ * 用法：node test/unit.mjs
+ */
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+const FLAT = require(resolve(here, '../src/flatten.js'));
+const SAN = require(resolve(here, '../src/sanitize.js'));
+const PY = require(resolve(here, '../src/python.js'));
+const HAR = require(resolve(here, '../src/har.js'));
+
+let failed = 0;
+function check(name, cond, detail = '') {
+  console.log((cond ? 'PASS  ' : 'FAIL  ') + name + (detail ? '  — ' + detail : ''));
+  if (!cond) failed++;
+}
+
+/* 1. 大整数保真 */
+const raw = '{"id":1234567890123456789,"safe":42,"neg":-9007199254740993,"str":"12345678901234567890","f":1.5,"arr":[9007199254740993,1]}';
+const parsed = FLAT.parseJsonLossless(raw);
+check('超过 2^53 的整数保持原样（转字符串）', parsed.id === '1234567890123456789', typeof parsed.id + ' ' + parsed.id);
+check('负数大整数保真', parsed.neg === '-9007199254740993', parsed.neg);
+check('字符串内数字不被改写', parsed.str === '12345678901234567890');
+check('安全整数与小数保持数值类型', parsed.safe === 42 && parsed.f === 1.5 && parsed.arr[1] === 1);
+check('数组内大整数保真', parsed.arr[0] === '9007199254740993', String(parsed.arr[0]));
+check('普通 JSON 与原生 parse 一致', JSON.stringify(FLAT.parseJsonLossless('{"a":[1,2,{"b":true}]}')) === JSON.stringify(JSON.parse('{"a":[1,2,{"b":true}]}')));
+
+/* 2. 脱敏 */
+const req = {
+  method: 'POST',
+  url: 'https://api.example.com/orders?page=1&token=abc123&keyword=book',
+  headers: {
+    authorization: 'Bearer secret-token',
+    Cookie: 'sid=xyz',
+    'content-type': 'application/json',
+    'x-test-header': 'apisheet',
+    'x-api-key': 'k-123'
+  },
+  body: JSON.stringify({ hello: 'world', password: 'p@ss', nested: { access_token: 't' }, n: 42 }),
+  bodyType: 'string'
+};
+const red = SAN.redactRequest(req);
+check('URL query 中的 token 被脱敏、普通参数保留', !red.url.includes('abc123') && red.url.includes('page=1') && red.url.includes('keyword=book'), red.url);
+check('敏感请求头被脱敏、普通头保留', red.headers.authorization.includes('REDACTED') && red.headers.Cookie.includes('REDACTED') && red.headers['x-api-key'].includes('REDACTED') && red.headers['x-test-header'] === 'apisheet', JSON.stringify(red.headers));
+const redBody = JSON.parse(red.body);
+check('JSON 体内敏感字段被脱敏、普通字段保留', redBody.hello === 'world' && redBody.password.includes('REDACTED') && redBody.nested.access_token.includes('REDACTED') && redBody.n === 42, red.body);
+check('redactValue 不修改原对象', req.headers.authorization === 'Bearer secret-token');
+
+/* 3. cURL / fetch */
+const curl = PY.buildCurl(req);
+check('cURL 含 URL / 方法 / 请求头 / 请求体', curl.includes("curl 'https://api.example.com/orders") && curl.includes('-X POST') && curl.includes("-H 'x-test-header: apisheet'") && curl.includes('--data-raw'), curl.split('\n').slice(0, 3).join(' | '));
+const fetchCode = PY.buildFetch(req);
+check('fetch 代码含 URL / 方法 / JSON body', fetchCode.includes('await fetch("https://api.example.com/orders') && fetchCode.includes('method: "POST"') && fetchCode.includes('JSON.stringify') && fetchCode.includes('credentials: "include"'), fetchCode.split('\n').slice(0, 4).join(' | '));
+const curlRed = PY.buildCurl(SAN.redactRequest(req));
+check('脱敏后的 cURL 不含原始凭据', !curlRed.includes('secret-token') && !curlRed.includes('sid=xyz') && !curlRed.includes('abc123'), curlRed.split('\n').slice(0, 2).join(' | '));
+
+/* 4. HAR 导出 / 导入 */
+const entry = {
+  url: req.url,
+  method: 'POST',
+  status: 200,
+  contentType: 'application/json; charset=utf-8',
+  time: Date.parse('2026-12-30T10:00:00Z'),
+  kind: 'json',
+  json: { ok: true, list: [{ id: '1234567890123456789', name: 'A' }] },
+  request: req
+};
+const har = HAR.build([entry], { redact: true, sanitize: SAN });
+const harEntry = har.log.entries[0];
+check('HAR 结构合法（log.version / entries）', har.log.version === '1.2' && har.log.entries.length === 1 && harEntry.request.method === 'POST');
+check('HAR 请求头与响应内容完整', harEntry.request.headers.some((h) => h.name === 'x-test-header' && h.value === 'apisheet') && JSON.parse(harEntry.response.content.text).ok === true);
+check('HAR 导出脱敏生效', !JSON.stringify(har).includes('secret-token') && !JSON.stringify(har).includes('abc123'), harEntry.request.url);
+const back = HAR.parse(JSON.stringify(har));
+check('HAR 可重新导入并解析出请求与响应', back.length === 1 && back[0].url.includes('/orders') && back[0].kind === 'json' && FLAT.parseJsonLossless(back[0].text).ok === true);
+check('HAR 导入后仍可探测到数据表', FLAT.detectTables(FLAT.parseJsonLossless(back[0].text)).some((t) => t.path === 'list' && t.rows === 1));
+
+/* 5. 分页参数识别（popup 内逻辑的纯函数等价验证由 e2e 覆盖） */
+console.log(failed ? '\n有 ' + failed + ' 项失败' : '\n全部通过');
+process.exit(failed ? 1 : 0);

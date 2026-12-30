@@ -1,0 +1,175 @@
+/*
+ * ApiSheet · 本地测试服务器（纯 Node，无依赖）
+ * 用法：node server.mjs [port]  然后访问 http://127.0.0.1:<port>/test.html
+ */
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+const FIXTURES = {
+  '/api/orders.json': 'orders.json',
+  '/api/users.json': 'users.json',
+  '/api/shops.json': 'shops.json',
+  '/api/config.json': 'config.json',
+  '/api/tags.json': 'tags.json',
+  '/api/ping.json': 'ping.json',
+  '/api/error.json': 'error.json',
+  '/api/empty.json': 'empty.json',
+  '/api/empty-cols.json': 'empty-cols.json',
+  '/api/table.html': 'table.html'
+};
+
+export function startServer(port = 0) {
+  const server = http.createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const p = u.pathname;
+
+      if (p === '/' || p === '/test.html') {
+        const html = await readFile(join(here, 'test-page.html'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
+      if (p === '/api/echo' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(body || '{}');
+        } catch (e) {}
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, received: parsed, time: new Date().toISOString() }));
+        return;
+      }
+
+      if (p === '/test-v16.html') {
+        const html = await readFile(join(here, 'test-page-v16.html'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
+      if (p === '/api/bigint.json') {
+        // 原始文本返回：订单号超过 2^53，验证大整数保真
+        const raw = '{"data":{"list":[{"orderNo":1234567890123456789,"name":"大整数订单","amount":99.5,"safe":42},{"orderNo":9007199254740993,"name":"边界订单","amount":12,"safe":7}]}}';
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(raw);
+        return;
+      }
+
+      if (p === '/api/paged.json') {
+        const page = Math.max(1, Number(u.searchParams.get('page') || 1));
+        const size = Math.max(1, Number(u.searchParams.get('size') || 5));
+        const total = 23;
+        const start = (page - 1) * size;
+        const list = [];
+        for (let i = start; i < Math.min(total, start + size); i++) {
+          list.push({ id: i + 1, name: '分页商品 ' + String(i + 1).padStart(2, '0'), amount: (i + 1) * 10.5, createdAt: '2026-12-' + String((i % 28) + 1).padStart(2, '0') });
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 0, data: { list, total, page, size } }));
+        return;
+      }
+
+      if (p === '/api/cookie.json') {
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'set-cookie': 'jc_sid=httponly123; HttpOnly; Path=/'
+        });
+        res.end(JSON.stringify({ data: { list: [{ id: 1, name: '带 Cookie 的数据' }, { id: 2, name: '第二行' }] } }));
+        return;
+      }
+
+      if (p === '/api/blob.json' || p === '/api/ab.json') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ data: { list: [{ id: 1, kind: p.includes('blob') ? 'blob' : 'arraybuffer' }, { id: 2, kind: 'ok' }] } }));
+        return;
+      }
+
+      if (p === '/api/bodypage' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        let parsed = {};
+        try { parsed = JSON.parse(body || '{}'); } catch (e) {}
+        const page = Math.max(1, Number(parsed.page || 1));
+        const size = Math.max(1, Number(parsed.size || 4));
+        const total = 10;
+        const start = (page - 1) * size;
+        const list = [];
+        for (let i = start; i < Math.min(total, start + size); i++) {
+          list.push({ id: i + 1, title: '正文分页 ' + (i + 1) });
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 0, data: { list, total, page, size } }));
+        return;
+      }
+
+      if (p === '/api/once.json') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify([{ id: 'once-1', label: '只请求一次' }]));
+        return;
+      }
+
+      if (p === '/api/table.html') {
+        const data = await readFile(join(here, 'fixtures', 'table.html'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(data);
+        return;
+      }
+
+      if (FIXTURES[p]) {
+        // ping 在首轮延迟返回，模拟慢接口
+        if (p === '/api/ping.json' && (u.searchParams.get('round') || '').startsWith('init')) {
+          await new Promise((r) => setTimeout(r, 700));
+        }
+        const data = await readFile(join(here, 'fixtures', FIXTURES[p]));
+        const status = p === '/api/error.json' ? 404 : 200;
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(data);
+        return;
+      }
+
+      if (p === '/api/not-json') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><html><body>这不是 JSON，只是网页片段</body></html>');
+        return;
+      }
+
+      if (p === '/api/plain.json') {
+        // 不规范但常见的接口：text/plain 返回 JSON
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(JSON.stringify([{ a: 1, b: 'x' }, { a: 2, b: 'y' }]));
+        return;
+      }
+
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    } catch (e) {
+      res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('server error: ' + e.message);
+    }
+  });
+
+  return new Promise((resolve) => {
+    server.listen(port, '127.0.0.1', () => {
+      const actual = server.address().port;
+      resolve({
+        server,
+        port: actual,
+        url: 'http://127.0.0.1:' + actual,
+        close: () => new Promise((r) => server.close(r))
+      });
+    });
+  });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const port = Number(process.argv[2] || 8787);
+  const s = await startServer(port);
+  console.log('测试服务器已启动：' + s.url + '/test.html');
+}

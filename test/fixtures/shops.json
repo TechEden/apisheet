@@ -1,0 +1,139 @@
+{
+  "result": {
+    "page": 1,
+    "items": [
+      {
+        "shopId": "S2001",
+        "shopName": "小店 No.1",
+        "rating": "3.8",
+        "open": true,
+        "location": {
+          "city": "成都",
+          "lat": 30.21,
+          "lng": 120.11
+        }
+      },
+      {
+        "shopId": "S2002",
+        "shopName": "小店 No.2",
+        "rating": "4.1",
+        "open": true,
+        "location": {
+          "city": "南京",
+          "lat": 30.22,
+          "lng": 120.11999999999999
+        }
+      },
+      {
+        "shopId": "S2003",
+        "shopName": "小店 No.3",
+        "rating": "4.4",
+        "open": true,
+        "location": {
+          "city": "武汉",
+          "lat": 30.23,
+          "lng": 120.13
+        }
+      },
+      {
+        "shopId": "S2004",
+        "shopName": "小店 No.4",
+        "rating": "4.7",
+        "open": false,
+        "location": {
+          "city": "西安",
+          "lat": 30.24,
+          "lng": 120.14
+        }
+      },
+      {
+        "shopId": "S2005",
+        "shopName": "小店 No.5",
+        "rating": "3.5",
+        "open": true,
+        "location": {
+          "city": "苏州",
+          "lat": 30.25,
+          "lng": 120.14999999999999
+        }
+      },
+      {
+        "shopId": "S2006",
+        "shopName": "小店 No.6",
+        "rating": "3.8",
+        "open": true,
+        "location": {
+          "city": "长沙",
+          "lat": 30.259999999999998,
+          "lng": 120.16
+        }
+      },
+      {
+        "shopId": "S2007",
+        "shopName": "小店 No.7",
+        "rating": "4.1",
+        "open": true,
+        "location": {
+          "city": "厦门",
+          "lat": 30.27,
+          "lng": 120.16999999999999
+        }
+      },
+      {
+        "shopId": "S2008",
+        "shopName": "小店 No.8",
+        "rating": "4.4",
+        "open": false,
+        "location": {
+          "city": "杭州",
+          "lat": 30.279999999999998,
+          "lng": 120.17999999999999
+        }
+      },
+      {
+        "shopId": "S2009",
+        "shopName": "小店 No.9",
+        "rating": "4.7",
+        "open": true,
+        "location": {
+          "city": "成都",
+          "lat": 30.29,
+          "lng": 120.19
+        }
+      },
+      {
+        "shopId": "S2010",
+        "shopName": "小店 No.10",
+        "rating": "3.5",
+        "open": true,
+        "location": {
+          "city": "南京",
+          "lat": 30.3,
+          "lng": 120.19999999999999
+        }
+      },
+      {
+        "shopId": "S2011",
+        "shopName": "小店 No.11",
+        "rating": "3.8",
+        "open": true,
+        "location": {
+          "city": "武汉",
+          "lat": 30.31,
+          "lng": 120.21
+        }
+      },
+      {
+        "shopId": "S2012",
+        "shopName": "小店 No.12",
+        "rating": "4.1",
+        "open": false,
+        "location": {
+          "city": "西安",
+          "lat": 30.32,
+          "lng": 120.22
+        }
+      }
+    ]
+  }
+}

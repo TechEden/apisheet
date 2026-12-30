@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>ApiSheet · v1.6 测试页</title>
+  <style>
+    body { font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; padding: 24px; max-width: 760px; margin: 0 auto; color: #1b1e1a; }
+    h1 { font-size: 19px; margin: 0 0 8px; }
+    p { color: #555; line-height: 1.7; font-size: 13px; }
+    button { padding: 7px 12px; margin: 0 6px 6px 0; font: inherit; cursor: pointer; border: 1px solid #cfd5cb; border-radius: 6px; background: #fff; }
+    button:hover { border-color: #2f6f4f; background: #f2f8f4; }
+    #log { margin-top: 12px; padding: 10px 12px; background: #f5f7f4; border: 1px solid #e1e5de; border-radius: 8px; min-height: 60px; font-size: 12px; line-height: 1.8; }
+  </style>
+</head>
+<body>
+  <h1>ApiSheet · v1.6 测试页</h1>
+  <p>页面加载会发出：大整数接口、分页接口（page=1&amp;size=5）、带 HttpOnly Cookie 的接口、XHR blob / arraybuffer、POST JSON 分页、带凭据的 POST echo。</p>
+  <p>
+    <button id="onceBtn" type="button">请求一次 /api/once.json</button>
+    <button id="pagedBtn" type="button">再请求一次分页接口</button>
+  </p>
+  <div id="log"></div>
+  <script>
+    var log = function (s) {
+      var div = document.createElement('div');
+      div.textContent = s;
+      document.getElementById('log').appendChild(div);
+    };
+
+    function xhrTyped(url, type) {
+      return new Promise(function (resolve) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url);
+        xhr.responseType = type;
+        xhr.onload = function () {
+          if (type === 'blob') {
+            xhr.response.text().then(function (t) { resolve(t.length); });
+          } else {
+            resolve(new TextDecoder('utf-8').decode(xhr.response).length);
+          }
+        };
+        xhr.send();
+      });
+    }
+
+    function loadAll() {
+      fetch('/api/bigint.json').then(function (r) { return r.text(); }).then(function (t) { log('bigint ' + t.length); });
+      fetch('/api/paged.json?page=1&size=5').then(function (r) { return r.json(); }).then(function (d) { log('paged ' + d.data.list.length); });
+      fetch('/api/cookie.json', { credentials: 'include' }).then(function (r) { return r.json(); }).then(function (d) { log('cookie ' + d.data.list.length); });
+      xhrTyped('/api/blob.json', 'blob').then(function (n) { log('blob ' + n); });
+      xhrTyped('/api/ab.json', 'arraybuffer').then(function (n) { log('ab ' + n); });
+      fetch('/api/bodypage', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ page: 1, size: 4 }) })
+        .then(function (r) { return r.json(); }).then(function (d) { log('bodypage ' + d.data.list.length); });
+      fetch('/api/echo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-header': 'apisheet', 'Authorization': 'Bearer topsecret-token' },
+        body: JSON.stringify({ hello: 'world', password: 'p@ss', n: 42 })
+      }).then(function (r) { return r.json(); }).then(function (d) { log('echo ' + d.ok); });
+    }
+    loadAll();
+
+    document.getElementById('onceBtn').onclick = function () {
+      fetch('/api/once.json').then(function (r) { return r.json(); }).then(function (d) { log('once ' + d.length); });
+    };
+    document.getElementById('pagedBtn').onclick = function () {
+      fetch('/api/paged.json?page=1&size=5').then(function (r) { return r.json(); }).then(function (d) { log('paged again ' + d.data.list.length); });
+    };
+  </script>
+</body>
+</html>

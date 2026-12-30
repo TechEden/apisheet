@@ -1,0 +1,12 @@
+{
+  "site": {
+    "name": "示例商城",
+    "theme": "light"
+  },
+  "features": {
+    "search": true,
+    "coupon": false,
+    "chat": false
+  },
+  "version": 3
+}

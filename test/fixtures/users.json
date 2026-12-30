@@ -1,0 +1,347 @@
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "list": [
+      {
+        "uid": 1001,
+        "nickname": "周岸_1",
+        "active": true,
+        "score": 61.7,
+        "profile": {
+          "city": "成都",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-02T10:01:00Z"
+      },
+      {
+        "uid": 1002,
+        "nickname": "陈知夏_2",
+        "active": true,
+        "score": 63.4,
+        "profile": {
+          "city": "南京",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-03T10:02:00Z"
+      },
+      {
+        "uid": 1003,
+        "nickname": "沈一舟_3",
+        "active": false,
+        "score": 65.1,
+        "profile": {
+          "city": "武汉",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-04T10:03:00Z"
+      },
+      {
+        "uid": 1004,
+        "nickname": "顾南_4",
+        "active": true,
+        "score": 66.8,
+        "profile": {
+          "city": "西安",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-05T10:04:00Z"
+      },
+      {
+        "uid": 1005,
+        "nickname": "何田田_5",
+        "active": true,
+        "score": 68.5,
+        "profile": {
+          "city": "苏州",
+          "tags": [
+            "新客"
+          ],
+          "vip": true
+        },
+        "last_login": "2026-12-06T10:05:00Z"
+      },
+      {
+        "uid": 1006,
+        "nickname": "许辰_6",
+        "active": false,
+        "score": 70.2,
+        "profile": {
+          "city": "长沙",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-07T10:06:00Z"
+      },
+      {
+        "uid": 1007,
+        "nickname": "苏晚_7",
+        "active": true,
+        "score": 71.9,
+        "profile": {
+          "city": "厦门",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-08T10:07:00Z"
+      },
+      {
+        "uid": 1008,
+        "nickname": "江屿_8",
+        "active": true,
+        "score": 73.6,
+        "profile": {
+          "city": "杭州",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-09T10:08:00Z"
+      },
+      {
+        "uid": 1009,
+        "nickname": "白露_9",
+        "active": false,
+        "score": 75.3,
+        "profile": {
+          "city": "成都",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-10T10:09:00Z"
+      },
+      {
+        "uid": 1010,
+        "nickname": "林青_10",
+        "active": true,
+        "score": 77,
+        "profile": {
+          "city": "南京",
+          "tags": [
+            "老客"
+          ],
+          "vip": true
+        },
+        "last_login": "2026-12-11T10:00:00Z"
+      },
+      {
+        "uid": 1011,
+        "nickname": "周岸_11",
+        "active": true,
+        "score": 78.7,
+        "profile": {
+          "city": "武汉",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-12T10:01:00Z"
+      },
+      {
+        "uid": 1012,
+        "nickname": "陈知夏_12",
+        "active": false,
+        "score": 80.4,
+        "profile": {
+          "city": "西安",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-13T10:02:00Z"
+      },
+      {
+        "uid": 1013,
+        "nickname": "沈一舟_13",
+        "active": true,
+        "score": 82.1,
+        "profile": {
+          "city": "苏州",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-14T10:03:00Z"
+      },
+      {
+        "uid": 1014,
+        "nickname": "顾南_14",
+        "active": true,
+        "score": 83.8,
+        "profile": {
+          "city": "长沙",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-15T10:04:00Z"
+      },
+      {
+        "uid": 1015,
+        "nickname": "何田田_15",
+        "active": false,
+        "score": 85.5,
+        "profile": {
+          "city": "厦门",
+          "tags": [
+            "新客"
+          ],
+          "vip": true
+        },
+        "last_login": "2026-12-16T10:05:00Z"
+      },
+      {
+        "uid": 1016,
+        "nickname": "许辰_16",
+        "active": true,
+        "score": 87.2,
+        "profile": {
+          "city": "杭州",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-17T10:06:00Z"
+      },
+      {
+        "uid": 1017,
+        "nickname": "苏晚_17",
+        "active": true,
+        "score": 88.9,
+        "profile": {
+          "city": "成都",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-18T10:07:00Z"
+      },
+      {
+        "uid": 1018,
+        "nickname": "江屿_18",
+        "active": false,
+        "score": 90.6,
+        "profile": {
+          "city": "南京",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-19T10:08:00Z"
+      },
+      {
+        "uid": 1019,
+        "nickname": "白露_19",
+        "active": true,
+        "score": 92.3,
+        "profile": {
+          "city": "武汉",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-20T10:09:00Z"
+      },
+      {
+        "uid": 1020,
+        "nickname": "林青_20",
+        "active": true,
+        "score": 94,
+        "profile": {
+          "city": "西安",
+          "tags": [
+            "老客"
+          ],
+          "vip": true
+        },
+        "last_login": "2026-12-21T10:00:00Z"
+      },
+      {
+        "uid": 1021,
+        "nickname": "周岸_21",
+        "active": false,
+        "score": 95.7,
+        "profile": {
+          "city": "苏州",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-22T10:01:00Z"
+      },
+      {
+        "uid": 1022,
+        "nickname": "陈知夏_22",
+        "active": true,
+        "score": 97.4,
+        "profile": {
+          "city": "长沙",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-23T10:02:00Z"
+      },
+      {
+        "uid": 1023,
+        "nickname": "沈一舟_23",
+        "active": true,
+        "score": 99.1,
+        "profile": {
+          "city": "厦门",
+          "tags": [
+            "新客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-24T10:03:00Z"
+      },
+      {
+        "uid": 1024,
+        "nickname": "顾南_24",
+        "active": false,
+        "score": 100.8,
+        "profile": {
+          "city": "杭州",
+          "tags": [
+            "老客"
+          ],
+          "vip": false
+        },
+        "last_login": "2026-12-25T10:04:00Z"
+      }
+    ],
+    "total": 24,
+    "page": 1,
+    "pageSize": 24
+  }
+}

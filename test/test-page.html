@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>ApiSheet · 测试页</title>
+  <style>
+    body { font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; padding: 28px; max-width: 720px; margin: 0 auto; color: #1b1e1a; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { color: #555; line-height: 1.7; font-size: 14px; }
+    button { padding: 7px 14px; margin: 0 6px 6px 0; font: inherit; cursor: pointer; border: 1px solid #cfd5cb; border-radius: 6px; background: #fff; }
+    button:hover { border-color: #2f6f4f; background: #f2f8f4; }
+    #log { margin-top: 14px; padding: 12px 14px; background: #f5f7f4; border: 1px solid #e1e5de; border-radius: 8px; min-height: 80px; font-size: 13px; line-height: 1.8; }
+  </style>
+</head>
+<body>
+  <h1>ApiSheet · 测试页</h1>
+  <p>页面加载后会发出 7 个 JSON 请求（5 个 fetch、1 个 XHR、1 个延迟到达）以及 1 个 HTML 响应（应被忽略）。点下面的按钮可以再来一轮。</p>
+  <p>
+    <button id="again" type="button">再发一轮 JSON 请求</button>
+    <button id="xhrBtn" type="button">再发一个 XHR</button>
+    <button id="postBtn" type="button">发一个 POST JSON</button>
+  </p>
+  <div id="log"></div>
+  <p id="locateTarget" style="margin-top:12px;padding:8px 12px;border:1px dashed #2f6f4f;border-radius:6px;display:inline-block;cursor:pointer;">定位测试：00100007</p>
+  <script>
+    var log = function (s) {
+      var div = document.createElement('div');
+      div.textContent = s;
+      document.getElementById('log').appendChild(div);
+    };
+
+    function round(tag) {
+      var jobs = [
+        fetch('/api/orders.json?round=' + tag).then(function (r) { return r.json(); }).then(function (d) { log('orders ' + d.length); var t = document.getElementById('locateTarget'); if (t && d[0] && d[0].customer) t.textContent = '定位测试：' + d[0].orderNo; }),
+        fetch('/api/users.json?round=' + tag).then(function (r) { return r.json(); }).then(function (d) { log('users ' + d.data.list.length); }),
+        fetch('/api/config.json').then(function (r) { return r.json(); }).then(function (d) { log('config ' + d.version); }),
+        fetch('/api/tags.json').then(function (r) { return r.json(); }).then(function (d) { log('tags ' + d.length); }),
+        fetch('/api/error.json').then(function (r) { return r.json(); }).then(function (d) { log('error ' + d.code); }),
+        fetch('/api/table.html').then(function (r) { return r.text(); }).then(function (t) { log('table html ' + (t.match(/<tr/g) || []).length); }),
+        fetch('/api/ping.json?round=' + tag).then(function (r) { return r.json(); }).then(function (d) { log('ping ' + d.ok); }),
+        fetch('/api/not-json').then(function (r) { return r.text(); }).then(function (t) { log('html ignored ' + t.length); })
+      ];
+      return Promise.allSettled(jobs);
+    }
+
+    function xhrJson(url) {
+      return new Promise(function (resolve) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url);
+        xhr.onload = function () { resolve(xhr.responseText.length); };
+        xhr.send();
+      });
+    }
+
+    xhrJson('/api/shops.json').then(function (n) { log('shops xhr ' + n); });
+    round('init');
+
+    document.getElementById('again').onclick = function () { round('again' + Date.now()); };
+    document.getElementById('xhrBtn').onclick = function () { xhrJson('/api/shops.json?again=' + Date.now()).then(function (n) { log('shops xhr2 ' + n); }); };
+    document.getElementById('postBtn').onclick = function () {
+      fetch('/api/echo', { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-header': 'apisheet' }, body: JSON.stringify({ hello: 'world', n: 42 }) })
+        .then(function (r) { return r.json(); })
+        .then(function (d) { log('echo ' + d.ok); });
+    };
+  </script>
+</body>
+</html>
