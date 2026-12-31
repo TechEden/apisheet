@@ -8,7 +8,7 @@
 
 ![ApiSheet 界面预览](docs/screenshot-popup.png)
 
-当前版本：**1.7.0**。更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-replay.png`（翻页抓取）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。
+当前版本：**1.7.1**。更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-replay.png`（翻页抓取）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。
 
 ## 它能做什么
 
@@ -21,7 +21,7 @@
 - **接口收藏**：每个接口分组有星标，可收藏 / 取消收藏并持久保存；点工具条「只看收藏」后，列表只显示已收藏接口，收藏分组自动置顶；再次点击显示全部。设置里可一键清除全部收藏。
 - **正则过滤规则**：设置里可按站点保存「包含正则 / 排除正则 / 仅当前站点域名」规则，面板刷新后仍生效，可一键清除。
 - **点选定位**：开启「定位」后点击页面元素，扩展会提取文本并在已捕获接口中匹配，自动选中对应接口、数据表并填入行筛选关键词。
-- **一键定位表格**：自动识别顶层数组、`data.list`、`result.items` 等对象数组；单个对象或标量数组也能导出。
+- **一键定位表格**：自动识别顶层数组、`data.list`、`result.items` 等对象数组；也支持**键值映射**（`{"demo-01": {...}, ...}` 展开为多行，键写入 `_key` 列）、**单条记录**（`{ code, data: { ... } }` 优先取字段最多的 `data`）与标量数组。
 - **勾选字段并自动记忆**：嵌套字段展开成 `customer.name`、`address.city`，数组值序列化为 JSON 文本；数据表和字段选择按接口路径保存，最多记 200 个接口，可在设置里清除。
 - **表格体验**：点击列头升序 / 降序 / 取消排序；双击表头重命名列（仅影响导出表头）；拖动列标签或表头调整列顺序；拖动表头右边缘调整列宽。列顺序、别名、列宽与排序都会随字段记忆持久保存。
 - **默认隐藏空列**：当前数据表中整列都为空的列默认不显示；列标签仍保留，取消勾选「隐藏空列」即可显示。
@@ -37,7 +37,8 @@
 - **批量导出**：勾选多个请求或整个接口分组，导出成一个 Excel 的多个 Sheet，沿用各接口的表、字段、列顺序 / 别名与行筛选。
 - **重复请求去噪**：可开启「只保留最新」，并选择去重范围为同完整 URL 或同接口路径（忽略 query）；支持搜索、单条删除、暂停 / 继续、清空、图标角标。
 - **批量分组操作**：工具条「全部展开 / 全部收起」可一次展开或收起所有接口下的请求；「按接口 / 按时间」切换分组视图。
-- **HTML 文档表格**：识别返回 HTML 且含 `<table>` 的响应（上限 5 MB），用 DOM 解析为表格，和 JSON 一样进入列表、数据表切换、预览、Excel / CSV / 复制与批量导出。
+- **HTML 文档表格**：识别返回 HTML 且含 `<table>` 的响应（上限 5 MB），用 DOM 解析为表格。自动把 `thead` / 全 `th` 的首行当作**表头**（表头文本作为列名，表头行不再混进数据），处理 `colspan` / `rowspan`，同名表头用 `th[col]` 区分（如 `状态 (STATUS_DESC)`），只有表头没有数据的空模板表直接跳过。
+- **混合响应（HTML 片段 + 尾部 JSON）**：老系统常见的 partial render 响应（`<__part_xxx> …html… </__part_xxx>` 后拼一段 `{"context":…,"data":…}`）会自动拆开分析——HTML 里有数据表时用 HTML 表（尾部 `context` / `COUNT` 等协议字段不会产生噪音候选）；HTML 只是表单壳、数据全在尾部 JSON 时（如详情页），自动改用 JSON 的 `data` 单条记录。**按内容嗅探，不依赖 `Content-Type`**（返回 `text/plain` 也能识别）。
 - **纯本地**：解析、导出、偏好保存均在浏览器内完成，不上传数据，不需要联网。
 
 ## 安装
@@ -97,7 +98,7 @@
 
 ## 已知限制
 
-- 捕获不到：内联 JSON、JSONP、`text/html` 返回的 JSON、WebSocket、iframe 内请求。
+- 捕获不到：内联 JSON、JSONP、WebSocket、iframe 内请求；非文本二进制响应（`application/octet-stream`、图片、音视频、字体、SSE、JS、CSS）按响应头跳过。
 - `XMLHttpRequest` 且 `responseType = 'json'` 时浏览器已完成解析，超过 2^53 的整数无法还原；`responseType = '' / 'text' / 'blob' / 'arraybuffer'` 与 `fetch` 走原文解析可保真。
 - 翻页抓取只支持 JSON 接口；需要接口允许扩展直接请求（依赖登录态时由浏览器自动带 Cookie）；不支持需要动态签名的翻页参数。
 - 翻页合并条目与 HAR 导入条目保存在当前面板内存中，关闭 / 刷新面板后消失（可先导出 Excel 或 HAR）。
@@ -142,10 +143,12 @@ pip install openpyxl
 node unit.mjs
 CHROME_PATH=/path/to/chromium node e2e.mjs
 CHROME_PATH=/path/to/chromium node e2e-v16.mjs
+CHROME_PATH=/path/to/chromium node e2e-parsing.mjs
 ```
 
 - `unit.mjs`：大整数保真、脱敏、cURL / fetch、HAR 导出导入的纯函数单元测试。
 - `e2e.mjs` 验证 **63 项**：捕获与归类（含 HTML 表格）、全部展开 / 全部收起、按接口 / 按时间切换、搜索、字段记忆、行筛选、空列隐藏、Excel 字体 / 字号 / 垂直居中 / 压缩、批量多 Sheet、单条删除、同完整 URL 与同接口路径去重、收藏持久化 / 只看收藏 / 收藏置顶 / 清除收藏、点选定位、Python 代码、页面浮窗、窄屏响应式、暂停 / 继续、清空与角标。
+- `e2e-parsing.mjs` 验证 **13 项**：HTML 表格表头识别、混合响应（`text/html` 与 `text/plain`）、空模板表跳过 + 尾部 JSON 单条记录、键值映射展开、Excel 导出与「完整响应」复制。
 - `e2e-v16.mjs` 验证 **33 项**：大整数保真、XHR blob / arraybuffer、HttpOnly Cookie、脱敏开关、cURL / fetch、列排序 / 重命名 / 拖动调序 / 列宽记忆、翻页合并（URL query 与 JSON body）、HAR 导出导入、站点正则过滤规则、刷新不丢持久化。
 
 > Chrome 137+ 正式版禁用 `--load-extension`，自动化测试请用 Chromium / Chrome for Testing 并通过 `CHROME_PATH` 指定；日常「加载已解压」不受影响。

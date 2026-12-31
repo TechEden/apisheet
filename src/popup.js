@@ -886,19 +886,30 @@
     return cfg;
   }
 
-  function rowsForCurrent(path) {
-    if (!state.current) return [];
-    if (state.current.kind === 'html' && typeof state.current.html === 'string') {
-      var tables = FLAT.extractHtmlTables(state.current.html);
-      for (var i = 0; i < tables.length; i++) {
-        if (tables[i].path === path) return tables[i].data;
+  /* 按条目与表路径得到二维视图：HTML 表用表头列名 + 数据行，JSON 表按路径展开 */
+  function tableView(cur, path) {
+    if (!cur) return { columns: [], rows: [] };
+    var tables = cur.tables || [];
+    var meta = null;
+    for (var i = 0; i < tables.length; i++) {
+      if (tables[i].path === path) { meta = tables[i]; break; }
+    }
+    if (meta && meta.kind === 'html') {
+      var htmlTables = typeof cur.html === 'string' ? FLAT.extractHtmlTables(cur.html) : [];
+      for (var j = 0; j < htmlTables.length; j++) {
+        if (htmlTables[j].path === path) {
+          return {
+            columns: htmlTables[j].columns.slice(),
+            rows: htmlTables[j].data.map(function (r) { return r.slice(); })
+          };
+        }
       }
-      return [];
+      return { columns: [], rows: [] };
     }
     try {
-      return FLAT.rowsAt(state.current.json, path);
+      return FLAT.flattenRows(FLAT.rowsAt(cur.json, path));
     } catch (e) {
-      return [];
+      return { columns: [], rows: [] };
     }
   }
 
@@ -908,9 +919,8 @@
       state.view = null;
       return;
     }
-    var rows = rowsForCurrent(cfg.path);
     try {
-      state.view = FLAT.flattenRows(rows);
+      state.view = tableView(state.current, cfg.path);
     } catch (e) {
       state.view = { columns: [], rows: [] };
     }
@@ -1158,7 +1168,8 @@
     sel.textContent = '';
     var tables = cur.tables || [];
     tables.forEach(function (t) {
-      var label = (t.path === '$' ? '$ 根节点' : t.path) + ' · ' + t.rows + ' 行 · ' + t.cols + ' 列' + (t.kind === 'html' ? ' · HTML' : '');
+      var kindLabel = t.kind === 'html' ? ' · HTML' : t.kind === 'map' ? ' · 键值映射' : t.kind === 'object' ? ' · 单条记录' : '';
+      var label = (t.path === '$' ? '$ 根节点' : t.path) + ' · ' + t.rows + ' 行 · ' + t.cols + ' 列' + kindLabel + (t.name ? ' · ' + t.name : '');
       var opt = el('option', '', label);
       opt.value = t.path;
       sel.appendChild(opt);
@@ -1562,6 +1573,10 @@
 
   function copyRawJson() {
     if (!state.current) return;
+    if (!state.current.json && typeof state.current.html === 'string') {
+      copyText(state.current.html, '已复制该接口的完整 HTML 响应（未应用筛选）');
+      return;
+    }
     var text;
     var redact = !!state.prefs.redact;
     try {
@@ -1756,23 +1771,7 @@
             return x.path === cfg.path;
           });
           var path = hasPath ? cfg.path : tables[0] ? tables[0].path : '$';
-          var rawRows;
-          if (d.kind === 'html' && typeof d.html === 'string') {
-            var htmlTables = FLAT.extractHtmlTables(d.html);
-            rawRows = htmlTables.filter(function (x) { return x.path === path; })[0] ? htmlTables.filter(function (x) { return x.path === path; })[0].data : [];
-          } else {
-            try {
-              rawRows = FLAT.rowsAt(d.json, path);
-            } catch (e) {
-              rawRows = [];
-            }
-          }
-          var flat;
-          try {
-            flat = FLAT.flattenRows(rawRows);
-          } catch (e) {
-            flat = { columns: [], rows: [] };
-          }
+          var flat = tableView({ json: d.json || null, html: d.html || null, kind: d.kind || 'json', tables: tables }, path);
           if (hasPath && cfg) {
             var applied = applyConfigToFlat(flat, cfg);
             columns = applied.columns;
@@ -1849,26 +1848,13 @@
     var skipped = 0;
     var lastId = null;
     parsed.forEach(function (item, idx) {
-      var json = null;
-      var html = null;
-      var tables = [];
-      if (item.kind === 'html') {
-        if (typeof item.text === 'string' && /<table[\s>]/i.test(item.text)) {
-          try { tables = FLAT.extractHtmlTables(item.text); } catch (e) { tables = []; }
-          if (tables.length) html = item.text;
-        }
-      } else if (item.text) {
-        try {
-          var j = FLAT.parseJsonLossless(item.text);
-          if (j !== null && typeof j === 'object') {
-            json = j;
-            tables = FLAT.detectTables(j);
-          }
-        } catch (e) {
-          tables = [];
-        }
+      var analysis = null;
+      try {
+        analysis = FLAT.analyzeText(item.text || '');
+      } catch (e) {
+        analysis = null;
       }
-      if (!tables.length) {
+      if (!analysis || !analysis.tables.length) {
         skipped++;
         return;
       }
@@ -1881,10 +1867,10 @@
         size: (item.text || '').length,
         transport: 'har',
         time: item.time || Date.now(),
-        kind: item.kind,
-        json: json,
-        html: html,
-        tables: tables,
+        kind: analysis.kind,
+        json: analysis.json || null,
+        html: analysis.html || null,
+        tables: FLAT.slimTables(analysis.tables),
         request: item.request || null,
         local: true,
         harImported: true

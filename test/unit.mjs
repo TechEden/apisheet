@@ -79,6 +79,32 @@ const back = HAR.parse(JSON.stringify(har));
 check('HAR 可重新导入并解析出请求与响应', back.length === 1 && back[0].url.includes('/orders') && back[0].kind === 'json' && FLAT.parseJsonLossless(back[0].text).ok === true);
 check('HAR 导入后仍可探测到数据表', FLAT.detectTables(FLAT.parseJsonLossless(back[0].text)).some((t) => t.path === 'list' && t.rows === 1));
 
-/* 5. 分页参数识别（popup 内逻辑的纯函数等价验证由 e2e 覆盖） */
+/* 5. 键值映射 JSON（{ id: { ... } }）与尾部拼接 JSON */
+const mapJson = {
+  context: { x_resultcode: '0', version: '0' },
+  data: {
+    'demo-01': { id: 'demo-01', text: 'A', value: 'CERT-1', order: '1' },
+    'demo-02': { id: 'demo-02', text: 'B', value: 'CERT-2', order: '3' },
+    'demo-03': { id: 'demo-03', text: 'C', value: 'CERT-3', order: '0' }
+  }
+};
+const mapTables = FLAT.detectTables(mapJson);
+check('键值映射自动识别为 data 表（3 行）', mapTables[0].path === 'data' && mapTables[0].rows === 3 && mapTables[0].kind === 'map', JSON.stringify(mapTables[0]));
+const mapFlat = FLAT.flattenRows(FLAT.rowsAt(mapJson, 'data'));
+check('映射展开后包含 _key 列与对象字段', mapFlat.columns[0] === '_key' && mapFlat.columns.includes('text') && mapFlat.rows[0][0] === 'demo-01', mapFlat.columns.slice(0, 4).join(','));
+check('普通包装对象（context / data）不会被误判为映射', FLAT.detectTables({ context: { a: 1, b: 2 }, data: { c: 3 } }).every((t) => t.kind !== 'map'));
+const single = FLAT.detectTables({ code: 0, msg: 'ok', data: { NAME: 'X', CODE: '1', CITY: '北京' } });
+check('无数组的单条记录优先取字段最多的子对象 data', single[0].path === 'data' && single[0].rows === 1 && single[0].kind === 'object', JSON.stringify(single[0]));
+
+const hybrid = '<__part_x> <div>html</div> </__part_x>\n{"context":{"version":"0"},"data":{"list":[{"id":1,"name":"A"},{"id":2,"name":"B"}]}}';
+const embedded = FLAT.extractEmbeddedJson(hybrid);
+check('可从 HTML 片段尾部提取拼接的 JSON', embedded && embedded.data && embedded.data.list.length === 2, JSON.stringify(embedded));
+check('纯 JSON 文本不会被误判为尾部拼接', FLAT.extractEmbeddedJson('{"a":1}').a === 1 && FLAT.extractEmbeddedJson('<div>no json</div>') === null);
+const analyzed = FLAT.analyzeText('{"data":{"list":[{"id":1}]}}');
+check('analyzeText 解析 JSON 并探测到 list 表', analyzed.kind === 'json' && analyzed.tables.some((t) => t.path === 'data.list'), JSON.stringify(analyzed.tables));
+const slim = FLAT.slimTables(mapTables);
+check('slimTables 只保留元数据', slim[0].path === 'data' && slim[0].rows === 3 && slim[0].data === undefined && slim[0].columns === undefined);
+
+/* 6. 分页参数识别（popup 内逻辑的纯函数等价验证由 e2e 覆盖） */
 console.log(failed ? '\n有 ' + failed + ' 项失败' : '\n全部通过');
 process.exit(failed ? 1 : 0);

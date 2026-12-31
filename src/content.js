@@ -97,7 +97,7 @@
         entries.push(e);
         byId.set(e.id, e);
         totalSize += e.size;
-        try { if (e.json) locateCache.set(e.id, JSON.stringify(e.json).toLowerCase()); } catch (err) {}
+        try { locateCache.set(e.id, entrySearchText(e)); } catch (err) {}
         added = true;
       });
       if (!added) return;
@@ -195,15 +195,14 @@
   /* ---------------- 捕获解析 ---------------- */
   function handlePayload(p) {
     var text = p.text;
-    var tables = [];
-    if (p.kind === 'html') {
-      try { tables = FLAT.extractHtmlTables(text); } catch (e) { tables = []; }
-    } else {
-      var json;
-      try { json = FLAT.parseJsonLossless(text); } catch (e) { return; }
-      if (json === null || typeof json !== 'object') return;
-      try { tables = FLAT.detectTables(json); } catch (e) { tables = []; }
+    /* 统一按内容分析：JSON、HTML 表格、HTML 片段 + 尾部 JSON 的混合响应都能识别 */
+    var analysis;
+    try {
+      analysis = FLAT.analyzeText(text);
+    } catch (e) {
+      return;
     }
+    var tables = analysis.tables || [];
     if (!tables.length) return;
 
     var entry = {
@@ -215,10 +214,10 @@
       size: text.length,
       transport: String(p.transport || ''),
       time: Date.now(),
-      json: p.kind === 'html' ? null : json,
-      html: p.kind === 'html' ? text : null,
-      kind: p.kind || 'json',
-      tables: tables,
+      json: analysis.json || null,
+      html: analysis.html || null,
+      kind: analysis.kind || 'json',
+      tables: FLAT.slimTables(tables),
       request: p.request || null
     };
 
@@ -240,7 +239,7 @@
     entries.push(entry);
     byId.set(entry.id, entry);
     totalSize += entry.size;
-    try { if (json) locateCache.set(entry.id, JSON.stringify(json).toLowerCase()); } catch (e) {}
+    try { locateCache.set(entry.id, entrySearchText(entry)); } catch (e) {}
     while (entries.length > MAX_ENTRIES || totalSize > MAX_TOTAL) {
       var removed = entries.shift();
       totalSize -= removed.size;
@@ -276,8 +275,40 @@
     return {
       id: e.id, url: e.url, method: e.method, status: e.status,
       contentType: e.contentType, size: e.size, transport: e.transport,
-      time: e.time, tables: e.tables, hasRequest: !!e.request, kind: e.kind || 'json'
+      time: e.time, tables: FLAT.slimTables(e.tables), hasRequest: !!e.request, kind: e.kind || 'json'
     };
+  }
+
+  /* 点选定位用：把条目的 JSON / HTML 内容拼成可搜索的小写文本 */
+  function entrySearchText(e) {
+    var parts = [];
+    if (e.json) {
+      try { parts.push(JSON.stringify(e.json)); } catch (err) {}
+    }
+    if (e.html) parts.push(String(e.html));
+    return parts.join('\n').toLowerCase();
+  }
+
+  /* 按当前条目的表元数据取二维视图（HTML 表带表头列名，JSON 表按路径展开） */
+  function entryView(e, path) {
+    var table = null;
+    var tables = e.tables || [];
+    for (var i = 0; i < tables.length; i++) {
+      if (tables[i].path === path) { table = tables[i]; break; }
+    }
+    if (table && table.kind === 'html') {
+      var hs = [];
+      try { hs = FLAT.extractHtmlTables(e.html || ''); } catch (err) { hs = []; }
+      for (var j = 0; j < hs.length; j++) {
+        if (hs[j].path === path) return { columns: hs[j].columns, rows: hs[j].data };
+      }
+      return { columns: [], rows: [] };
+    }
+    try {
+      return FLAT.flattenRows(FLAT.rowsAt(e.json, path));
+    } catch (err) {
+      return { columns: [], rows: [] };
+    }
   }
 
   /* ---------------- 点选定位 ---------------- */
@@ -345,7 +376,7 @@
       var e = entries[i];
       var raw = locateCache.get(e.id);
       if (raw === undefined) {
-        try { raw = JSON.stringify(e.json).toLowerCase(); locateCache.set(e.id, raw); } catch (err) { continue; }
+        try { raw = entrySearchText(e); locateCache.set(e.id, raw); } catch (err) { continue; }
       }
       var score = 0;
       var matched = [];
@@ -366,10 +397,9 @@
     var rowFilter = best.matched.sort(function (a, b) { return b.length - a.length; })[0] || info.tokens[0];
     var matchedRows = 0;
     try {
-      var rows = FLAT.rowsAt(e.json, path);
-      var flat = FLAT.flattenRows(rows);
+      var view = entryView(e, path);
       var lower = rowFilter.toLowerCase();
-      matchedRows = flat.rows.filter(function (r) {
+      matchedRows = view.rows.filter(function (r) {
         return r.join(' ').toLowerCase().indexOf(lower) !== -1;
       }).length;
     } catch (err) {}

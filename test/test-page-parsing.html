@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>ApiSheet · 解析测试页</title>
+  <style>
+    body { font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; padding: 24px; max-width: 760px; margin: 0 auto; color: #1b1e1a; }
+    h1 { font-size: 19px; margin: 0 0 8px; }
+    p { color: #555; line-height: 1.7; font-size: 13px; }
+    #log { margin-top: 12px; padding: 10px 12px; background: #f5f7f4; border: 1px solid #e1e5de; border-radius: 8px; min-height: 60px; font-size: 12px; line-height: 1.8; }
+  </style>
+</head>
+<body>
+  <h1>ApiSheet · 解析测试页</h1>
+  <p>页面加载会请求：HTML 表格 + 尾部 JSON 的混合响应（text/html 与 text/plain 各一次）、表单壳 HTML + 尾部 JSON 响应、键值映射 JSON。</p>
+  <div id="log"></div>
+  <script>
+    var log = function (s) {
+      var div = document.createElement('div');
+      div.textContent = s;
+      document.getElementById('log').appendChild(div);
+    };
+    fetch('/api/hybrid-table.html').then(function (r) { return r.text(); }).then(function (t) { log('hybrid-table ' + t.length); });
+    fetch('/api/hybrid-plain').then(function (r) { return r.text(); }).then(function (t) { log('hybrid-plain ' + t.length); });
+    fetch('/api/hybrid-detail.html').then(function (r) { return r.text(); }).then(function (t) { log('hybrid-detail ' + t.length); });
+    fetch('/api/map-data.json').then(function (r) { return r.json(); }).then(function (d) { log('map-data ' + Object.keys(d.data).length); });
+  </script>
+</body>
+</html>

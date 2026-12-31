@@ -19,7 +19,10 @@ const FIXTURES = {
   '/api/error.json': 'error.json',
   '/api/empty.json': 'empty.json',
   '/api/empty-cols.json': 'empty-cols.json',
-  '/api/table.html': 'table.html'
+  '/api/map-data.json': 'map-data.json',
+  '/api/table.html': 'table.html',
+  '/api/hybrid-table.html': 'hybrid-table.html',
+  '/api/hybrid-detail.html': 'hybrid-detail.html'
 };
 
 export function startServer(port = 0) {
@@ -30,6 +33,13 @@ export function startServer(port = 0) {
 
       if (p === '/' || p === '/test.html') {
         const html = await readFile(join(here, 'test-page.html'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
+      if (p === '/test-parsing.html') {
+        const html = await readFile(join(here, 'test-page-parsing.html'));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(html);
         return;
@@ -122,6 +132,14 @@ export function startServer(port = 0) {
         return;
       }
 
+      /* 混合响应但 Content-Type 是 text/plain：验证按内容嗅探而不是只看响应头 */
+      if (p === '/api/hybrid-plain') {
+        const data = await readFile(join(here, 'fixtures', 'hybrid-table.html'));
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(data);
+        return;
+      }
+
       if (FIXTURES[p]) {
         // ping 在首轮延迟返回，模拟慢接口
         if (p === '/api/ping.json' && (u.searchParams.get('round') || '').startsWith('init')) {
@@ -129,7 +147,8 @@ export function startServer(port = 0) {
         }
         const data = await readFile(join(here, 'fixtures', FIXTURES[p]));
         const status = p === '/api/error.json' ? 404 : 200;
-        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+        const isHtml = p.endsWith('.html');
+        res.writeHead(status, { 'content-type': (isHtml ? 'text/html' : 'application/json') + '; charset=utf-8' });
         res.end(data);
         return;
       }

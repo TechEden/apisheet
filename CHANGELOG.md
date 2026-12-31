@@ -1,5 +1,16 @@
 # 更新日志
 
+## 1.7.1
+- **修复部分渲染（partial render）混合响应无法提取结构化内容**：`<__part_xxx> …html… </__part_xxx>` 后拼接 `{"context":…,"data":…}` 的接口（如 `web-cust/?service=ajax`），现在会自动拆分分析：
+  - HTML 中有数据表时，解析 `<table>`；尾部 JSON 的 `context` / `COUNT` 等协议字段不再产生噪音候选表。
+  - HTML 只是表单壳、数据全在尾部 JSON 时（详情页），自动改用 JSON 的 `data` 单条记录（如 229 个字段一行）。
+  - 捕获改为**按内容嗅探**而不是只看 `Content-Type`，返回 `text/plain` 的混合响应同样能识别。
+- **HTML 表格识别表头**：`thead` / 全 `th` 首行作为列名（表头行不再进入数据），支持 `colspan` / `rowspan`，同名表头用 `th[col]` 区分，只有表头的空模板表自动跳过。
+- **键值映射 JSON 自动展开**：`{"data":{"demo-01":{...},"demo-02":{...}}}` 这类以动态 ID 为键的对象，自动识别为多行表（键写入 `_key` 列），默认选中 `data`。
+- **单条记录优先取 `data`**：无数组 / 映射的 JSON 如 `{code,msg,data:{...}}`，默认数据表从整体 `$` 改为字段最多的子对象 `data`。
+- 数据表下拉增加来源提示（`HTML` / `键值映射` / `单条记录` / 表 id）；HTML 条目的「完整响应」改为复制 HTML 原文；点选定位支持 HTML 表格内容。
+- 新增 `test/e2e-parsing.mjs`（13 项）与对应 fixture、单元测试 8 项。
+
 ## 1.7.0
 - **更名为 ApiSheet**（原「JSON 捕手」）：插件名、界面品牌、浮窗标题、定位提示、生成的 Python / cURL / fetch 代码注释、HAR creator、导出文件名前缀（`apisheet-*`）与测试断言全部同步更新。
 - **开源**：新增 MIT `LICENSE`、`.gitignore`，仓库整理为可直接「加载已解压」的根目录结构（`manifest.json` 位于仓库根目录），README 增加安装、测试与贡献说明。

@@ -1,0 +1,74 @@
+{
+  "context": {
+    "contextName": "",
+    "x_resultcode": "0",
+    "x_resultinfo": "ok",
+    "productMode": "true",
+    "subSysCode": "",
+    "contextRoot": "",
+    "provinceId": "",
+    "version": "0"
+  },
+  "data": {
+    "demo-01": {
+      "groupid": null,
+      "showcheck": "false",
+      "expand": "false",
+      "dataid": "root/demo-01",
+      "haschild": "false",
+      "checked": "false",
+      "disabled": "false",
+      "id": "demo-01",
+      "text": "示例节点一",
+      "href": null,
+      "complete": "false",
+      "value": "CERT-0001",
+      "order": "1"
+    },
+    "demo-02": {
+      "groupid": null,
+      "showcheck": "false",
+      "expand": "false",
+      "dataid": "root/demo-02",
+      "haschild": "false",
+      "checked": "false",
+      "disabled": "false",
+      "id": "demo-02",
+      "text": "示例节点二",
+      "href": null,
+      "complete": "false",
+      "value": "CERT-0002",
+      "order": "3"
+    },
+    "demo-03": {
+      "groupid": null,
+      "showcheck": "false",
+      "expand": "false",
+      "dataid": "root/demo-03",
+      "haschild": "false",
+      "checked": "false",
+      "disabled": "false",
+      "id": "demo-03",
+      "text": "示例节点三",
+      "href": null,
+      "complete": "false",
+      "value": "CERT-0003",
+      "order": "0"
+    },
+    "demo-04": {
+      "groupid": null,
+      "showcheck": "false",
+      "expand": "false",
+      "dataid": "root/demo-04",
+      "haschild": "false",
+      "checked": "false",
+      "disabled": "false",
+      "id": "demo-04",
+      "text": "示例节点四",
+      "href": null,
+      "complete": "false",
+      "value": "CERT-0004",
+      "order": "2"
+    }
+  }
+}

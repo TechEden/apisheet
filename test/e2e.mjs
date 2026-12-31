@@ -437,12 +437,12 @@ try {
     rows: document.getElementById('previewMeta').textContent,
     chips: Array.from(document.querySelectorAll('.chip .txt')).map((x) => x.textContent)
   }));
-  check('HTML 表格自动识别为 table[0]（3 行 × 3 列）', htmlTable.path === 'table[0]' && htmlTable.rows.includes('共 3 行') && htmlTable.chips.length === 3, JSON.stringify(htmlTable));
+  check('HTML 表格识别表头（Name / Price / Stock），表头行不进数据（2 行 × 3 列）', htmlTable.path === 'table[0]' && htmlTable.rows.includes('共 2 行') && htmlTable.chips.join(',') === 'Name,Price,Stock', JSON.stringify(htmlTable));
   const [dlHtml] = await Promise.all([popup.waitForEvent('download'), popup.click('#exportXlsxBtn')]);
   const xlsxHtml = join(artifacts, 'html-table.xlsx');
   await dlHtml.saveAs(xlsxHtml);
   const vHtml = validateXlsx(xlsxHtml);
-  check('HTML 表格可导出 Excel（3 行 × 3 列）', vHtml.sheets[0].dataRows === 3 && vHtml.sheets[0].cols === 3 && vHtml.sheets[0].header.includes('列 1'), JSON.stringify(vHtml.sheets[0]));
+  check('HTML 表格可导出 Excel（2 行 × 3 列，表头为 Name / Price / Stock）', vHtml.sheets[0].dataRows === 2 && vHtml.sheets[0].cols === 3 && vHtml.sheets[0].header.includes('Name'), JSON.stringify(vHtml.sheets[0]));
 
   // 13.8 空列默认隐藏，可通过「隐藏空列」恢复
   await page.evaluate(() => fetch('/api/empty-cols.json').then((r) => r.json()));

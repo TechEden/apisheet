@@ -78,18 +78,61 @@
     return Promise.resolve({ body: String(body), bodyType: 'string' });
   }
 
+  /* 判断响应尾部是否拼了一段 JSON（部分渲染响应：HTML 片段 + 尾部 JSON） */
+  function hasTrailingJson(text) {
+    if (typeof text !== 'string' || !text.length) return false;
+    var end = text.length;
+    while (end > 0) {
+      var c = text.charCodeAt(end - 1);
+      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 0xfeff || c === 0xa0) end--;
+      else break;
+    }
+    var last = text.charAt(end - 1);
+    if (last !== '}' && last !== ']') return false;
+    var tries = 0;
+    for (var i = end - 1; i >= 0 && tries < 120; i--) {
+      var ch = text.charAt(i);
+      if (ch !== '{' && ch !== '[') continue;
+      tries++;
+      var cand = text.slice(i, end);
+      if (cand.length > 2 * 1024 * 1024) break;
+      try {
+        var v = JSON.parse(cand);
+        if (v !== null && typeof v === 'object') return true;
+      } catch (e) {}
+    }
+    return false;
+  }
+
   function maybeEmitHtml(meta, text) {
     if (typeof text !== 'string' || text.length === 0 || text.length > MAX_HTML) return;
-    if (!/<table[\s>]/i.test(text)) return;
+    /* 含 <table> 的 HTML，或 HTML 片段后面拼了 JSON 的部分渲染响应 */
+    if (!/<table[\s>]/i.test(text) && !hasTrailingJson(text)) return;
     try {
       window.postMessage({
         __jc: true, v: 1, type: 'CAPTURE_HTML',
         payload: {
           url: meta.url || '', method: meta.method || 'GET', status: meta.status || 0,
-          contentType: meta.contentType || '', transport: meta.transport || '', text: text
+          contentType: meta.contentType || '', transport: meta.transport || '', text: text,
+          request: meta.request || null
         }
       }, '*');
     } catch (e) {}
+  }
+
+  /* 按内容而不是仅按 Content-Type 分发：JSON 看首字符，HTML 看是否以 < 开头 */
+  function dispatchText(meta, text) {
+    if (typeof text !== 'string' || text.length === 0 || text.length > MAX_TEXT) return;
+    if (IGNORE_TYPE.test(meta.contentType || '')) return;
+    var i = 0;
+    while (i < text.length && i < 256) {
+      var c = text.charCodeAt(i);
+      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 0xfeff || c === 0xa0) i++;
+      else break;
+    }
+    var first = text.charAt(i);
+    if (first === '{' || first === '[') { maybeEmit(meta, text); return; }
+    if (first === '<') maybeEmitHtml(meta, text);
   }
 
   function maybeEmit(meta, text) {
@@ -168,17 +211,12 @@
             try { ct = res.headers.get('content-type') || ''; } catch (e) {}
             var len = 0;
             try { len = Number(res.headers.get('content-length') || 0); } catch (e) {}
-            if (len > MAX_HTML) return;
+            if (len > MAX_TEXT) return;
             var finalUrl = res.url || url;
-            if (!looksJsonType(ct) && /text\/html/i.test(ct)) {
-              res.clone().text().then(function (t) { maybeEmitHtml({
-                url: finalUrl, method: method, status: res.status, contentType: ct, transport: 'fetch'
-              }, t); }).catch(function () {});
-            }
             res.clone().text().then(function (text) {
               Promise.resolve(bodyPromise).then(function (b) {
                 var headers = addCookie(reqHeaders, finalUrl);
-                maybeEmit({
+                dispatchText({
                   url: finalUrl,
                   method: method,
                   status: res.status,
@@ -247,16 +285,8 @@
             var handleText = function (text) {
               try {
                 if (typeof text !== 'string' || text.length === 0 || text.length > MAX_TEXT) return;
-                if (!looksJsonType(ct) && /text\/html/i.test(ct)) {
-                  maybeEmitHtml({
-                    url: finalUrl, method: m.method || 'GET', status: xhr.status,
-                    contentType: ct, transport: 'xhr'
-                  }, text);
-                  return;
-                }
-                if (!looksJsonType(ct)) return;
                 var headers = addCookie(m.headers || {}, finalUrl);
-                maybeEmit({
+                dispatchText({
                   url: finalUrl,
                   method: m.method || 'GET',
                   status: xhr.status,
