@@ -31,7 +31,7 @@
     current: null, // { id, json, tables }
     view: null, // { columns, rows } 全部列
     configs: new Map(), // id -> { path, hidden: Set, rowFilter, emptyShown: Set, sort, renames, order, widths }
-    prefs: { dedupe: false, profiles: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {} },
+    prefs: { dedupe: false, profiles: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {}, blocked: {}, theme: 'green' },
     localEntries: [], // 翻页合并 / HAR 导入产生的本地条目
     siteHost: '',
     filterRules: { include: '', exclude: '', sameHost: false },
@@ -198,7 +198,9 @@
               redact: saved.redact !== false,
               cookies: saved.cookies !== false,
               persist: !!saved.persist,
-              filterRules: saved.filterRules && typeof saved.filterRules === 'object' ? saved.filterRules : {}
+              filterRules: saved.filterRules && typeof saved.filterRules === 'object' ? saved.filterRules : {},
+              blocked: saved.blocked && typeof saved.blocked === 'object' ? saved.blocked : {},
+              theme: ['green', 'blue', 'violet', 'amber'].indexOf(saved.theme) !== -1 ? saved.theme : 'green'
             };
           }
           state.dedupe = state.prefs.dedupe;
@@ -225,6 +227,34 @@
     };
     if (immediate) write();
     else state.prefTimer = setTimeout(write, 250);
+  }
+
+  var THEMES = ['green', 'blue', 'violet', 'amber'];
+
+  function applyTheme(theme) {
+    var t = THEMES.indexOf(theme) !== -1 ? theme : 'green';
+    if (t === 'green') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', t);
+    var swatches = document.querySelectorAll('#themePicker .theme-swatch');
+    for (var i = 0; i < swatches.length; i++) {
+      var on = swatches[i].getAttribute('data-theme-value') === t;
+      swatches[i].classList.toggle('active', on);
+      swatches[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+  }
+
+  function setTheme(theme) {
+    var t = THEMES.indexOf(theme) !== -1 ? theme : 'green';
+    state.prefs.theme = t;
+    applyTheme(t);
+    savePrefs(true);
+  }
+
+  function closeMenus() {
+    var pops = document.querySelectorAll('.menu-pop');
+    for (var i = 0; i < pops.length; i++) pops[i].hidden = true;
+    var triggers = document.querySelectorAll('.menu-trigger');
+    for (var j = 0; j < triggers.length; j++) triggers[j].setAttribute('aria-expanded', 'false');
   }
 
   function profileKey(url) {
@@ -272,6 +302,93 @@
     savePrefs(true);
     renderList(true);
     toast(isFavorite(key) ? '已收藏该接口，可点「只看收藏」筛选' : '已取消收藏');
+  }
+
+  /* ---------------- 屏蔽接口 ---------------- */
+  function isBlocked(key) {
+    return !!(state.prefs.blocked && state.prefs.blocked[key]);
+  }
+
+  async function blockInterface(key, meta) {
+    if (!state.prefs.blocked) state.prefs.blocked = {};
+    state.prefs.blocked[key] = {
+      method: (meta && meta.method) || '',
+      host: (meta && meta.host) || '',
+      path: (meta && meta.path) || key,
+      time: Date.now()
+    };
+    var keys = Object.keys(state.prefs.blocked);
+    if (keys.length > 300) {
+      keys.sort(function (a, b) {
+        return (state.prefs.blocked[a].time || 0) - (state.prefs.blocked[b].time || 0);
+      });
+      for (var i = 0; i < keys.length - 300; i++) delete state.prefs.blocked[keys[i]];
+    }
+    savePrefs(true);
+    var removedIds = [];
+    state.entries = state.entries.filter(function (e) {
+      if (groupKey(e) === key) { removedIds.push(e.id); return false; }
+      return true;
+    });
+    state.localEntries = state.localEntries.filter(function (e) { return groupKey(e) !== key; });
+    removedIds.forEach(function (id) {
+      state.selectedIds.delete(id);
+      state.configs.delete(id);
+      if (state.currentId === id) {
+        state.currentId = null;
+        state.current = null;
+        state.view = null;
+      }
+    });
+    try {
+      await sendToTab({ type: 'JC_SET_BLOCKED', blocked: state.prefs.blocked });
+    } catch (e) {}
+    state.entriesSignature = '';
+    renderAll();
+    renderBlockedList();
+    toast('已屏蔽该接口，不再捕获（可在设置里取消）');
+  }
+
+  async function unblockInterface(key) {
+    if (state.prefs.blocked && state.prefs.blocked[key]) delete state.prefs.blocked[key];
+    savePrefs(true);
+    try {
+      await sendToTab({ type: 'JC_SET_BLOCKED', blocked: state.prefs.blocked });
+    } catch (e) {}
+    renderBlockedList();
+    loadMeta(false);
+    toast('已取消屏蔽，刷新或再次触发请求后会重新捕获');
+  }
+
+  function renderBlockedList() {
+    var box = $('blockedList');
+    if (!box) return;
+    box.textContent = '';
+    var map = state.prefs.blocked || {};
+    var keys = Object.keys(map);
+    if (!keys.length) {
+      box.appendChild(el('div', 'blocked-empty', '暂无屏蔽接口。在分组右侧点 ⊘ 即可屏蔽'));
+      return;
+    }
+    keys.sort(function (a, b) {
+      return (map[b].time || 0) - (map[a].time || 0);
+    });
+    keys.forEach(function (k) {
+      var info = map[k] || {};
+      var item = el('div', 'blocked-item');
+      var txt = el('span', 'blocked-text', (info.method ? info.method + ' ' : '') + (info.path || k));
+      txt.title = (info.host ? info.host : '') + (info.path || k);
+      var btn = el('button', 'blocked-remove', '取消');
+      btn.type = 'button';
+      btn.title = '取消屏蔽该接口';
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        unblockInterface(k);
+      });
+      item.appendChild(txt);
+      item.appendChild(btn);
+      box.appendChild(item);
+    });
   }
 
   /* ---------------- 与内容脚本通信 ---------------- */
@@ -346,6 +463,7 @@
     }
 
     await loadPrefs();
+    applyTheme(state.prefs.theme);
     bindEvents();
     $('dedupeToggle').checked = state.prefs.dedupe;
     $('redactToggle').checked = !!state.prefs.redact;
@@ -667,7 +785,8 @@
   }
 
   function makeGroupHeader(g) {
-    var expanded = state.groupExpandAll || state.expandedGroups.has(g.key) || g.entries.some(function (e) { return e.id === state.currentId; }) || !!state.filter.trim();
+    var filterActive = !!state.filter.trim();
+    var expanded = filterActive || state.expandedGroups.has(g.key);
     var header = el('div', 'group-item' + (expanded ? ' expanded' : ''));
     header.dataset.key = g.key;
 
@@ -694,13 +813,14 @@
     var path = el('span', 'group-path', g.path);
     path.title = g.host + g.path;
     line1.appendChild(path);
-    line1.appendChild(el('span', 'group-count', g.entries.length + ' 次'));
     var latest = g.entries[0];
     var best = latest.tables && latest.tables[0];
     var line2 = el('div', 'group-line2');
     line2.appendChild(el('span', 'entry-host', g.host));
     line2.appendChild(el('span', 'sep', '·'));
     line2.appendChild(el('span', '', best ? best.rows + ' 行' : '—'));
+    line2.appendChild(el('span', 'sep', '·'));
+    line2.appendChild(el('span', 'group-count', g.entries.length + ' 次'));
     line2.appendChild(el('span', 'sep', '·'));
     line2.appendChild(el('span', '', fmtTime(latest.time)));
     main.appendChild(line1);
@@ -716,9 +836,10 @@
       toggleFavorite(g.key);
     });
 
-    var latestBtn = el('button', 'group-latest', '最新');
+    var latestBtn = el('button', 'group-latest', '›');
     latestBtn.type = 'button';
     latestBtn.title = '查看该接口最新一次响应';
+    latestBtn.setAttribute('aria-label', '查看最新一次响应');
     latestBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
       state.expandedGroups.add(g.key);
@@ -729,6 +850,16 @@
     header.appendChild(cb);
     header.appendChild(arrow);
     header.appendChild(main);
+    var blk = el('button', 'group-block', '⊘');
+    blk.type = 'button';
+    blk.title = '屏蔽该接口（不再捕获，可在设置里取消）';
+    blk.setAttribute('aria-label', '屏蔽接口');
+    blk.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      blockInterface(g.key, { method: g.method, host: g.host, path: g.path });
+    });
+
+    header.appendChild(blk);
     header.appendChild(star);
     header.appendChild(latestBtn);
     header.addEventListener('click', function () {
@@ -739,32 +870,47 @@
     return header;
   }
 
+  function collectVisibleEntries() {
+    var f = state.filter.trim().toLowerCase();
+    var out = [];
+    for (var i = state.entries.length - 1; i >= 0; i--) {
+      var e = state.entries[i];
+      if (!matchesRules(e)) continue;
+      if (!matchesFilter(e, f)) continue;
+      if (state.favoritesOnly && !isFavorite(groupKey(e))) continue;
+      out.push(e);
+    }
+    return out;
+  }
+
   function renderList(keepScroll) {
     var list = $('entryList');
     var prevScroll = keepScroll ? list.scrollTop : 0;
     list.textContent = '';
 
     var f = state.filter.trim().toLowerCase();
-    var filtered = [];
-    for (var i = state.entries.length - 1; i >= 0; i--) {
-      var e = state.entries[i];
-      if (!matchesRules(e)) continue;
-      if (!matchesFilter(e, f)) continue;
-      if (state.favoritesOnly && !isFavorite(groupKey(e))) continue;
-      filtered.push(e);
-    }
+    var filtered = collectVisibleEntries();
 
     var shown = 0;
     var groupCount = 0;
+    var allExpanded = false;
     if (state.grouped) {
       var groups = buildGroups(filtered);
       groupCount = groups.length;
+      allExpanded = groups.length > 0 && groups.every(function (g) { return !!f || state.expandedGroups.has(g.key); });
       groups.forEach(function (g) {
         list.appendChild(makeGroupHeader(g));
-        var expanded = state.groupExpandAll || state.expandedGroups.has(g.key) || g.entries.some(function (e) { return e.id === state.currentId; }) || !!f;
+        var expanded = !!f || state.expandedGroups.has(g.key);
         if (expanded) {
           var childWrap = el('div', 'group-children');
-          g.entries.forEach(function (e) { childWrap.appendChild(makeItem(e, true)); shown++; });
+          var cap = el('div', 'children-caption');
+          cap.appendChild(el('span', 'children-caption-line'));
+          cap.appendChild(el('span', 'children-caption-text', '该接口的 ' + g.entries.length + ' 次请求' + (f ? ' · 筛选命中' : '')));
+          childWrap.appendChild(cap);
+          g.entries.forEach(function (e) {
+            childWrap.appendChild(makeItem(e, true));
+            shown++;
+          });
           list.appendChild(childWrap);
         } else {
           shown += g.entries.length;
@@ -798,9 +944,10 @@
 
     var expandBtn = $('expandAllBtn');
     expandBtn.hidden = !state.grouped;
-    expandBtn.textContent = state.groupExpandAll ? '全部收起' : '全部展开';
-    expandBtn.classList.toggle('active', state.groupExpandAll);
-    expandBtn.title = state.groupExpandAll ? '收起所有接口下的请求列表' : '展开所有接口下的请求列表';
+    expandBtn.textContent = allExpanded ? '全部收起' : '全部展开';
+    expandBtn.classList.toggle('active', allExpanded);
+    expandBtn.title = allExpanded ? '收起所有接口下的请求列表' : '展开所有接口下的请求列表';
+    state.groupExpandAll = allExpanded;
 
     if (keepScroll) list.scrollTop = prevScroll;
   }
@@ -1024,7 +1171,8 @@
       if (token !== state.selectToken) return;
       state.current = {
         id: id, json: local.json || null, html: local.html || null,
-        kind: local.kind || 'json', tables: local.tables || [], request: local.request || null
+        kind: local.kind || 'json', tables: local.tables || [], request: local.request || null,
+        replayPath: local.replayPath || ''
       };
       state.currentMetaTime = local.time || 0;
       ensureConfig();
@@ -1108,11 +1256,11 @@
       box.appendChild(emptyArt());
       box.appendChild(el('h3', '', '还没有捕获到 JSON 响应'));
       var ol = document.createElement('ol');
-      ['刷新当前页面，或触发一次会加载数据的操作', '页面发出的 fetch / XHR JSON 响应会自动出现在左侧', '选中一个请求 → 勾选要的列 → 导出 Excel 或复制表格'].forEach(function (s) {
+      ['刷新当前页面，或触发一次会加载数据的操作', '页面（含 iframe）发出的接口响应会自动出现在左侧', '选中一个请求 → 勾选要的列 → 导出 Excel 或复制表格'].forEach(function (s) {
         ol.appendChild(el('li', '', s));
       });
       box.appendChild(ol);
-      box.appendChild(el('p', 'empty-tip', '只记录 JSON 响应，静态资源与 HTML 会被忽略；数据仅保存在本机内存，刷新即开始新的一批，最多 300 条。'));
+      box.appendChild(el('p', 'empty-tip', '记录 JSON、HTML 表格与「HTML + 尾部 JSON」混合响应；静态资源会被忽略。数据仅保存在本机内存，刷新即开始新的一批，最多 300 条。'));
       return;
     }
     box.appendChild(el('p', '', '从左侧选择一个接口查看数据'));
@@ -1902,6 +2050,18 @@
   var OFFSET_KEYS = /^(offset|start|skip|from)$/i;
   var LIMIT_KEYS = /^(size|pageSize|page_size|limit|per_page|perPage|rows|ps)$/i;
 
+  /* 判断请求体是否为 x-www-form-urlencoded：兼容 bodyType 未标记、但 Content-Type 是表单的情况 */
+  function isFormBody(req) {
+    if (!req || typeof req.body !== 'string') return false;
+    if (req.bodyType === 'form-urlencoded') return true;
+    var hs = req.headers || {};
+    for (var k in hs) {
+      if (!Object.prototype.hasOwnProperty.call(hs, k)) continue;
+      if (String(k).toLowerCase() === 'content-type' && /x-www-form-urlencoded/i.test(String(hs[k] || ''))) return true;
+    }
+    return false;
+  }
+
   function detectPaging(req) {
     var out = [];
     if (!req || !req.url) return out;
@@ -1918,7 +2078,8 @@
     });
     var body = req.body;
     var bodyObj = null;
-    if (body && req.bodyType !== 'form' && req.bodyType !== 'form-urlencoded') {
+    var formBody = isFormBody(req);
+    if (body && req.bodyType !== 'form' && !formBody) {
       try {
         bodyObj = typeof body === 'string' ? FLAT.parseJsonLossless(body) : body;
       } catch (e) {}
@@ -1935,13 +2096,17 @@
         else if (OFFSET_KEYS.test(k)) out.push({ where: 'body', key: k, mode: 'offset', value: v, step: blimit || 0 });
       });
     }
-    if (req.bodyType === 'form-urlencoded' && typeof body === 'string') {
+    if (formBody) {
       try {
         var sp = new URLSearchParams(body);
+        var flimit = 0;
+        sp.forEach(function (v, k) {
+          if (LIMIT_KEYS.test(k) && /^\d+$/.test(v)) flimit = Math.max(flimit, Number(v));
+        });
         sp.forEach(function (v, k) {
           if (!/^-?\d+$/.test(v)) return;
           if (PAGE_KEYS.test(k)) out.push({ where: 'form', key: k, mode: 'page', value: Number(v), step: 1 });
-          else if (OFFSET_KEYS.test(k)) out.push({ where: 'form', key: k, mode: 'offset', value: Number(v), step: 0 });
+          else if (OFFSET_KEYS.test(k)) out.push({ where: 'form', key: k, mode: 'offset', value: Number(v), step: flimit || 0 });
         });
       } catch (e) {}
     }
@@ -1952,6 +2117,40 @@
       seen.add(id);
       return true;
     });
+  }
+
+  /* 识别「每页数量」类参数（size / pageSize / limit / rows ...），用于重新发包时修改返回数量 */
+  function detectPageSize(req) {
+    var out = [];
+    if (!req || !req.url) return out;
+    var u;
+    try { u = new URL(req.url); } catch (e) { return out; }
+    u.searchParams.forEach(function (v, k) {
+      if (LIMIT_KEYS.test(k) && /^\d+$/.test(v) && Number(v) > 0) out.push({ where: 'query', key: k, value: Number(v) });
+    });
+    var body = req.body;
+    var formBody = isFormBody(req);
+    if (body && req.bodyType !== 'form' && !formBody) {
+      var obj = null;
+      try { obj = typeof body === 'string' ? FLAT.parseJsonLossless(body) : body; } catch (e) {}
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        Object.keys(obj).forEach(function (k) {
+          if (!LIMIT_KEYS.test(k)) return;
+          var v = obj[k];
+          if (typeof v === 'number' && v > 0) out.push({ where: 'body', key: k, value: v });
+          else if (typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0) out.push({ where: 'body', key: k, value: Number(v) });
+        });
+      }
+    }
+    if (formBody) {
+      try {
+        var sp = new URLSearchParams(body);
+        sp.forEach(function (v, k) {
+          if (LIMIT_KEYS.test(k) && /^\d+$/.test(v) && Number(v) > 0) out.push({ where: 'form', key: k, value: Number(v) });
+        });
+      } catch (e) {}
+    }
+    return out;
   }
 
   function whereLabel(where) {
@@ -1985,14 +2184,27 @@
     $('replayStart').value = first ? String(first.value) : '1';
     $('replayStep').value = String(first && first.step ? first.step : 1);
     $('replayMax').value = cands.length ? '10' : '1';
-    $('replayHint').textContent = cands.length
+    var sizeCands = detectPageSize(state.current.request);
+    state.replaySizes = sizeCands;
+    state.replaySize = sizeCands[0] || null;
+    if (state.replaySize) {
+      $('replaySizeRow').hidden = false;
+      $('replaySize').value = String(state.replaySize.value);
+      $('replaySizeKey').textContent = whereLabel(state.replaySize.where) + ' ' + state.replaySize.key;
+    } else {
+      $('replaySizeRow').hidden = true;
+      $('replaySize').value = '';
+      $('replaySizeKey').textContent = '';
+    }
+    var sizeTip = state.replaySize ? ' 可修改「每页数量」后重新发包（例如改成 100）；' : '';
+    $('replayHint').textContent = (cands.length
       ? '将按参数递增请求多页并自动合并；遇到空页 / 重复页 / 不足一页自动停止。页数填 1 即只重放一次。'
-      : '未识别到 page / offset 等分页参数：页数填 1 可重放当前请求一次。';
+      : '未识别到 page / offset 等分页参数：页数填 1 可重放当前请求一次。') + sizeTip;
     $('replayStatus').textContent = '';
     $('replayPanel').hidden = false;
   }
 
-  function buildReplayRequest(req, cand, val) {
+  function buildReplayRequest(req, cand, val, sizeCand, sizeVal) {
     var url = new URL(req.url);
     var method = String(req.method || 'GET').toUpperCase();
     var headers = {};
@@ -2003,24 +2215,31 @@
       headers[k] = src[k];
     });
     var body = req.body;
-    if (cand) {
-      if (cand.where === 'query') {
-        url.searchParams.set(cand.key, String(val));
-      } else if (cand.where === 'body') {
-        var obj = null;
-        try {
-          obj = typeof body === 'string' ? FLAT.parseJsonLossless(body) : JSON.parse(JSON.stringify(body));
-        } catch (e) {}
-        if (obj && typeof obj === 'object') {
-          obj[cand.key] = val;
-          body = JSON.stringify(obj);
-        }
-      } else if (cand.where === 'form') {
-        var sp = new URLSearchParams(typeof body === 'string' ? body : '');
-        sp.set(cand.key, String(val));
-        body = sp.toString();
-      }
+    var isForm = isFormBody(req);
+    var formParams = isForm ? new URLSearchParams(body) : null;
+    var jsonObj = null;
+    if (!isForm && body) {
+      try {
+        var parsed = typeof body === 'string' ? FLAT.parseJsonLossless(body) : JSON.parse(JSON.stringify(body));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) jsonObj = parsed;
+      } catch (e) {}
     }
+    var apply = function (c, v) {
+      if (!c || v === undefined || v === null) return;
+      if (c.where === 'query') { url.searchParams.set(c.key, String(v)); return; }
+      if (c.where === 'body' && jsonObj) {
+        var orig = jsonObj[c.key];
+        if (typeof orig === 'number') jsonObj[c.key] = Number(v);
+        else if (typeof orig === 'string') jsonObj[c.key] = String(v);
+        else jsonObj[c.key] = typeof v === 'number' ? v : String(v);
+        return;
+      }
+      if (c.where === 'form' && formParams) formParams.set(c.key, String(v));
+    };
+    apply(cand, val);
+    apply(sizeCand, sizeVal);
+    if (jsonObj) body = JSON.stringify(jsonObj);
+    else if (formParams) body = formParams.toString();
     if (method === 'GET' || method === 'HEAD') body = undefined;
     return { url: url.href, method: method, headers: headers, body: body };
   }
@@ -2041,8 +2260,15 @@
     var max = parseInt($('replayMax').value, 10);
     if (!isFinite(max) || max < 1) max = 1;
     if (max > 100) max = 100;
+    var sizeCand = state.replaySize || null;
+    var sizeVal = null;
+    if (sizeCand && !$('replaySizeRow').hidden) {
+      var sv = parseInt($('replaySize').value, 10);
+      if (isFinite(sv) && sv > 0) sizeVal = sv;
+    }
     var cfg = currentConfig();
-    var path = cfg ? cfg.path : '$';
+    /* 从「翻页合并」生成的条目再次重放时，沿用合并前的数据表路径 */
+    var path = (state.current && state.current.replayPath) || (cfg ? cfg.path : '$');
 
     var controller = new AbortController();
     state.replayAbort = controller;
@@ -2060,7 +2286,7 @@
       for (var i = 0; i < max; i++) {
         if (controller.signal.aborted) { stopReason = '已取消'; break; }
         var val = start + i * step;
-        var built = buildReplayRequest(req, cand, val);
+        var built = buildReplayRequest(req, cand, val, sizeCand, sizeVal);
         $('replayStatus').textContent = '正在抓取第 ' + (i + 1) + ' / ' + max + ' 页' +
           (cand ? '（' + cand.key + '=' + val + '）' : '（重放）') + '… 已合并 ' + rows.length + ' 行';
         var resp;
@@ -2121,7 +2347,8 @@
       tables: FLAT.detectTables(rows),
       request: req,
       local: true,
-      replayPages: pages
+      replayPages: pages,
+      replayPath: path
     };
     state.localEntries.push(entry);
     state.entries = mergeEntries(state.entries);
@@ -2133,6 +2360,62 @@
 
   /* ---------------- 事件 ---------------- */
   function bindEvents() {
+    /* 下拉菜单（复制代码 / 更多） */
+    document.querySelectorAll('.menu-trigger').forEach(function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var menu = document.getElementById(btn.getAttribute('data-menu'));
+        var pop = menu && menu.querySelector('.menu-pop');
+        if (!pop) return;
+        var opening = pop.hidden;
+        closeMenus();
+        pop.hidden = !opening;
+        btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      });
+    });
+    document.querySelectorAll('.menu-pop').forEach(function (pop) {
+      pop.addEventListener('click', function (ev) {
+        if (ev.target.closest && ev.target.closest('.menu-item')) closeMenus();
+      });
+    });
+    document.addEventListener('click', function (ev) {
+      if (ev.target.closest && ev.target.closest('.menu')) return;
+      closeMenus();
+    });
+
+    /* 主题配色 */
+    document.querySelectorAll('#themePicker .theme-swatch').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var t = btn.getAttribute('data-theme-value');
+        setTheme(t);
+        var names = { green: '森林绿', blue: '移动蓝', violet: '极光紫', amber: '琥珀橙' };
+        toast('已切换配色：' + (names[t] || t));
+      });
+    });
+
+    /* 屏蔽当前接口（更多菜单） */
+    $('blockBtn').addEventListener('click', function () {
+      if (!state.currentId) return;
+      var meta = findEntry(state.currentId);
+      if (!meta) {
+        toast('该记录已不存在');
+        return;
+      }
+      blockInterface(groupKey(meta), { method: meta.method, host: hostOf(meta.url), path: groupPath(meta) });
+    });
+
+    /* 键盘快捷键：/ 聚焦搜索，Esc 关闭菜单 */
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') { closeMenus(); return; }
+      if (ev.key !== '/' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      var t = ev.target;
+      var tag = t && t.tagName ? String(t.tagName).toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+      ev.preventDefault();
+      $('searchInput').focus();
+      $('searchInput').select();
+    });
+
     $('searchInput').addEventListener('input', function (ev) {
       state.filter = ev.target.value || '';
       renderList(false);
@@ -2355,9 +2638,12 @@
     });
 
     $('expandAllBtn').addEventListener('click', function () {
-      state.groupExpandAll = !state.groupExpandAll;
-      if (state.groupExpandAll) state.expandedGroups.clear();
-      renderList(false);
+      var f = state.filter.trim();
+      var groups = buildGroups(collectVisibleEntries());
+      var allExpanded = groups.length > 0 && groups.every(function (g) { return !!f || state.expandedGroups.has(g.key); });
+      if (allExpanded) state.expandedGroups.clear();
+      else groups.forEach(function (g) { state.expandedGroups.add(g.key); });
+      renderList(true);
     });
 
     $('dedupeMode').addEventListener('change', async function (ev) {
@@ -2432,12 +2718,14 @@
     var closeSettings = function () {
       $('settingsMenu').hidden = true;
       $('settingsBtn').setAttribute('aria-expanded', 'false');
+      closeMenus();
     };
     $('settingsBtn').addEventListener('click', function (ev) {
       ev.stopPropagation();
       var opening = $('settingsMenu').hidden;
       $('settingsMenu').hidden = !opening;
       $('settingsBtn').setAttribute('aria-expanded', opening ? 'true' : 'false');
+      if (opening) renderBlockedList();
     });
     $('settingsMenu').addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -2457,6 +2745,21 @@
       } catch (e) {}
       await loadMeta(false);
       toast(enabled ? '已开启：同方法、同完整 URL 只保留最新响应' : '已关闭同 URL 去重');
+    });
+
+    $('clearBlockedBtn').addEventListener('click', async function () {
+      if (!Object.keys(state.prefs.blocked || {}).length) {
+        toast('当前没有屏蔽的接口');
+        return;
+      }
+      state.prefs.blocked = {};
+      savePrefs(true);
+      try {
+        await sendToTab({ type: 'JC_SET_BLOCKED', blocked: {} });
+      } catch (e) {}
+      renderBlockedList();
+      loadMeta(false);
+      toast('已清除全部屏蔽');
     });
 
     $('resetFavoritesBtn').addEventListener('click', function () {

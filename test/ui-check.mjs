@@ -74,7 +74,7 @@ try {
 
   // 2. 详情区按钮可见且不重叠
   const detailInfo = await popup.evaluate(() => {
-    const ids = ['copyRawBtn', 'copyUrlBtn', 'pythonBtn', 'allColsBtn', 'invertColsBtn', 'exportXlsxBtn', 'exportCsvBtn', 'copyTsvBtn', 'copyJsonBtn'];
+    const ids = ['replayBtn', 'allColsBtn', 'invertColsBtn', 'exportXlsxBtn', 'exportCsvBtn', 'copyTsvBtn', 'copyJsonBtn'];
     return ids.map((id) => {
       const el = document.getElementById(id);
       const r = el.getBoundingClientRect();
@@ -82,7 +82,7 @@ try {
     });
   });
   const visibleDetail = detailInfo.filter((b) => b.visible && b.left >= 0 && b.right <= topInfo.inner.w && b.top >= 0 && b.bottom <= topInfo.inner.h);
-  check('详情区 9 个操作按钮全部可见', visibleDetail.length === 9, JSON.stringify(detailInfo.filter((b) => !b.visible)));
+  check('详情区 7 个主要操作按钮全部可见', visibleDetail.length === 7, JSON.stringify(detailInfo.filter((b) => !b.visible)));
   let detailOverlaps = [];
   for (let i = 0; i < visibleDetail.length; i++) {
     for (let j = i + 1; j < visibleDetail.length; j++) {
@@ -111,6 +111,16 @@ try {
   const settingsVisible = await popup.locator('#settingsMenu').isVisible();
   const dedupeModeVisible = await popup.locator('#dedupeMode').isVisible();
   check('设置菜单可打开且去重范围可选', settingsVisible && dedupeModeVisible);
+  // 4.1 主题配色：4 个配色可切换并生效
+  const swatchCount = await popup.locator('#themePicker .theme-swatch').count();
+  await popup.locator('#themePicker .theme-swatch[data-theme-value="blue"]').click();
+  await popup.waitForTimeout(120);
+  const blueAccent = await popup.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+  const blueAttr = await popup.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  await popup.locator('#themePicker .theme-swatch[data-theme-value="green"]').click();
+  await popup.waitForTimeout(120);
+  const greenAttr = await popup.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  check('设置里提供 4 套配色，切换后主题变量生效', swatchCount === 4 && blueAttr === 'blue' && blueAccent === '#0b7fd1' && !greenAttr, 'count=' + swatchCount + ' blue=' + blueAccent + ' green=' + greenAttr);
   await popup.click('#settingsBtn');
 
   // 5. 功能：隐藏列、筛选、收藏
@@ -128,9 +138,12 @@ try {
   const [download] = await Promise.all([popup.waitForEvent('download'), popup.click('#exportXlsxBtn')]);
   const name = download.suggestedFilename();
   check('Excel 导出按钮可触发下载', /\.xlsx$/.test(name), name);
+  await popup.click('[data-menu="codeMenu"]');
+  await popup.waitForTimeout(120);
+  const menuVisible = await popup.locator('#codeMenu .menu-pop').isVisible();
   await popup.click('#pythonBtn');
   await popup.waitForFunction(() => document.getElementById('toast').textContent.includes('Python'));
-  check('Python 按钮可复制并提示成功', (await popup.textContent('#toast')).includes('Python requests'));
+  check('「复制代码」菜单可展开，Python 可复制并提示成功', menuVisible && (await popup.textContent('#toast')).includes('Python requests'));
 
   // 7. 定位开关
   await popup.click('#locateBtn');

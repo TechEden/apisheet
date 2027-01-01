@@ -52,6 +52,24 @@ async function expandGroup(page, part) {
   }
 }
 
+
+async function clickAction(page, id) {
+  const el = page.locator('#' + id);
+  if (!(await el.isVisible())) {
+    const menu = await page.evaluate((bid) => {
+      const b = document.getElementById(bid);
+      const m = b && b.closest('.menu');
+      return m ? m.id : '';
+    }, id);
+    if (menu) {
+      await page.locator('[data-menu="' + menu + '"]').click();
+      await page.waitForTimeout(120);
+    }
+  }
+  await el.click();
+  await page.waitForTimeout(80);
+}
+
 const server = await startServer(0);
 console.log('测试页：' + server.url + '/test.html');
 
@@ -198,7 +216,7 @@ try {
   await popup.waitForFunction(() => document.getElementById('previewMeta').textContent.includes('12'));
   const shopSub = await popup.textContent('#dSub');
   check('shops 为 XHR 捕获，自动表 result.items（12 行 × 7 列）', (await popup.inputValue('#tableSelect')) === 'result.items' && shopSub.includes('XHR'), shopSub + ' / ' + (await popup.locator('.chip').count()) + ' 列');
-  await popup.click('#copyRawBtn');
+  await clickAction(popup, 'copyRawBtn');
   await popup.waitForFunction(() => document.getElementById('toast').textContent.includes('完整 JSON 响应'));
   check('可复制未应用表/列/行筛选的完整响应', (await popup.textContent('#toast')).includes('完整 JSON 响应'), await popup.textContent('#toast'));
 
@@ -319,6 +337,10 @@ try {
   check('清除记忆后字段恢复默认全选', noteAfterReset === 'true' && (await popup.textContent('#colCount')).includes('13 / 13'), 'note=' + noteAfterReset + '，' + (await popup.textContent('#colCount')));
 
   // 13.3 全部展开 / 全部收起
+  if ((await popup.textContent('#expandAllBtn')) === '全部收起') {
+    await popup.click('#expandAllBtn');
+    await popup.waitForFunction(() => document.getElementById('expandAllBtn').textContent === '全部展开');
+  }
   await popup.click('#expandAllBtn');
   await popup.waitForFunction(() => document.querySelectorAll('.group-item.expanded').length > 0 && document.getElementById('expandAllBtn').textContent === '全部收起');
   const expandedCount = await popup.locator('.group-item.expanded').count();
@@ -327,6 +349,22 @@ try {
   await popup.click('#expandAllBtn');
   await popup.waitForFunction(() => document.getElementById('expandAllBtn').textContent === '全部展开');
   check('一键折叠全部接口分组', (await popup.locator('.entry-item').count()) <= 1, 'children=' + (await popup.locator('.entry-item').count()));
+
+  // 13.3b 展开状态下单击某个分组可单独收起；有选中项时「全部收起」仍能收起全部
+  await popup.click('#expandAllBtn');
+  await popup.waitForFunction(() => document.getElementById('expandAllBtn').textContent === '全部收起');
+  const beforeToggle = await popup.locator('.group-item.expanded').count();
+  await popup.locator('.group-item').first().locator('.group-main').click();
+  await popup.waitForTimeout(150);
+  const afterToggle = await popup.locator('.group-item.expanded').count();
+  check('全部展开后单击某个分组可单独收起', afterToggle === beforeToggle - 1, beforeToggle + ' -> ' + afterToggle);
+  await popup.locator('.group-item').first().locator('.group-latest').click();
+  await popup.waitForTimeout(300);
+  const selectedChildren = await popup.locator('.entry-item').count();
+  await popup.click('#expandAllBtn');
+  await popup.waitForTimeout(200);
+  const collapsedChildren = await popup.locator('.entry-item').count();
+  check('有选中项时「全部收起」仍能收起全部分组', selectedChildren >= 1 && collapsedChildren === 0 && (await popup.textContent('#expandAllBtn')) === '全部展开', 'before=' + selectedChildren + ' after=' + collapsedChildren);
 
   // 13.4 按接口 / 按时间切换
   await popup.click('#groupToggleBtn');
@@ -399,7 +437,7 @@ try {
   writeFileSync(pyPath, pyCode);
   execFileSync('python3', ['-c', 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf8").read()); print("ok")', pyPath]);
   check('Python 代码语法合法且包含捕获的请求头/JSON 体', pyCode.includes('import requests') && pyCode.includes('x-test-header') && pyCode.includes('json=payload') && pyCode.includes('"hello": "world"'), pyCode.split('\n').slice(0, 6).join(' | '));
-  await popup.click('#pythonBtn');
+  await clickAction(popup, 'pythonBtn');
   await popup.waitForFunction(() => document.getElementById('toast').textContent.includes('Python requests'));
   check('一键复制 Python 请求提示成功', (await popup.textContent('#toast')).includes('Python requests'), await popup.textContent('#toast'));
 

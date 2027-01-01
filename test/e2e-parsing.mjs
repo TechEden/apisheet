@@ -44,6 +44,24 @@ async function selectByUrl(page, part) {
   await page.waitForTimeout(250);
 }
 
+
+async function clickAction(page, id) {
+  const el = page.locator('#' + id);
+  if (!(await el.isVisible())) {
+    const menu = await page.evaluate((bid) => {
+      const b = document.getElementById(bid);
+      const m = b && b.closest('.menu');
+      return m ? m.id : '';
+    }, id);
+    if (menu) {
+      await page.locator('[data-menu="' + menu + '"]').click();
+      await page.waitForTimeout(120);
+    }
+  }
+  await el.click();
+  await page.waitForTimeout(80);
+}
+
 const server = await startServer(0);
 console.log('测试页：' + server.url + '/test-parsing.html');
 
@@ -124,7 +142,7 @@ try {
   check('尾部 JSON 的 context / COUNT 协议字段不产生噪音候选表', ht.options.length === 1 && ht.options[0] === 'table[0]', JSON.stringify(ht.options));
 
   /* 3. 复制完整响应：HTML 条目复制 HTML 原文 */
-  await popup.click('#copyRawBtn');
+  await clickAction(popup, 'copyRawBtn');
   await popup.waitForTimeout(150);
   const copiedHtml = await popup.evaluate(() => (window.__copied || []).slice(-1)[0] || '');
   check('HTML 条目「完整响应」复制的是 HTML 原文', copiedHtml.includes('<table>') && copiedHtml.includes('</__part_demoTablePart>'), copiedHtml.slice(0, 80).replace(/\s+/g, ' '));

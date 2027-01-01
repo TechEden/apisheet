@@ -47,6 +47,7 @@
   var dropped = 0;
   var totalSize = 0;
   var dedupeMode = 'url';
+  var blocked = Object.create(null);
   var locateCache = new Map();
   var badgeTimer = null;
   var badgeLast = -1;
@@ -118,6 +119,7 @@
           frame: String(item.frame || '')
         };
         if (!e.tables.length) return;
+        if (blocked[groupKey(e)]) return;
         entries.push(e);
         byId.set(e.id, e);
         totalSize += e.size;
@@ -180,6 +182,28 @@
     return dedupeMode === 'path' ? groupKey(e) : entryKey(e);
   }
 
+  function ifaceKeyOf(method, url) {
+    try {
+      var u = new URL(url);
+      return String(method || 'GET').toUpperCase() + ' ' + u.origin + u.pathname;
+    } catch (e) {
+      return String(method || 'GET').toUpperCase() + ' ' + String(url || '').split('?')[0];
+    }
+  }
+
+  /* 屏蔽接口：按「方法 + 主机 + 路径」忽略该接口，已捕获的记录一并移除 */
+  function setBlocked(map) {
+    var next = Object.create(null);
+    if (map && typeof map === 'object') {
+      Object.keys(map).forEach(function (k) { next[k] = true; });
+    }
+    blocked = next;
+    for (var i = entries.length - 1; i >= 0; i--) {
+      if (blocked[groupKey(entries[i])]) removeEntryInternal(entries[i].id);
+    }
+    scheduleBadge();
+  }
+
   function removeEntryInternal(id) {
     var index = entries.findIndex(function (e) { return e.id === id; });
     if (index === -1) return;
@@ -219,6 +243,7 @@
   /* ---------------- 捕获解析 ---------------- */
   function handlePayload(p) {
     var text = p.text;
+    if (blocked[ifaceKeyOf(p.method, p.url)]) return;
     /* 统一按内容分析：JSON、HTML 表格、HTML 片段 + 尾部 JSON 的混合响应都能识别 */
     var analysis;
     try {
@@ -294,6 +319,7 @@
     var p = d.payload;
     if (!p || typeof p.text !== 'string') return;
     if (p.text.length > MAX_TEXT) { dropped++; scheduleBadge(); return; }
+    if (blocked[ifaceKeyOf(p.method, p.url)]) return;
     p.kind = d.type === 'CAPTURE_HTML' ? 'html' : 'json';
     if (fromChild) p.frame = String(d.frameUrl || '');
     pending.push(p);
@@ -680,6 +706,10 @@
         setDedupeMode(msg.mode);
         sendResponse({ dedupeMode: dedupeMode });
         return;
+      case 'JC_SET_BLOCKED':
+        setBlocked(msg.blocked);
+        sendResponse({ ok: true, count: entries.length });
+        return;
       case 'JC_SET_LOCATE':
         setLocate(msg.locate);
         sendResponse({ locate: locate });
@@ -697,6 +727,7 @@
     chrome.storage.local.get(PREFS_KEY, function (result) {
       var prefs = result && result[PREFS_KEY];
       if (prefs) {
+        setBlocked(prefs.blocked);
         setDedupe(prefs.dedupe);
         setDedupeMode(prefs.dedupeMode);
         if (prefs.persist) {
@@ -708,6 +739,7 @@
     chrome.storage.onChanged.addListener(function (changes, area) {
       if (area !== 'local' || !changes[PREFS_KEY]) return;
       var next = changes[PREFS_KEY].newValue;
+      setBlocked(next && next.blocked);
       setDedupe(next && next.dedupe);
       setDedupeMode(next && next.dedupeMode);
     });

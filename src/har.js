@@ -52,7 +52,7 @@
     var har = {
       log: {
         version: '1.2',
-        creator: { name: 'ApiSheet', version: '1.7.2' },
+        creator: { name: 'ApiSheet', version: '1.8.0' },
         entries: []
       }
     };

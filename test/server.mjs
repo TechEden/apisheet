@@ -104,6 +104,38 @@ export function startServer(port = 0) {
         return;
       }
 
+      /* 支持自定义每页数量的接口：GET query 传 size，POST 表单传 pageSize */
+      if (p === '/api/sized.json') {
+        const page = Math.max(1, Number(u.searchParams.get('page') || 1));
+        const size = Math.max(1, Number(u.searchParams.get('size') || 3));
+        const total = 25;
+        const start = (page - 1) * size;
+        const list = [];
+        for (let i = start; i < Math.min(total, start + size); i++) {
+          list.push({ id: i + 1, name: '条目 ' + String(i + 1).padStart(2, '0') });
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 0, data: { list, total, page, size } }));
+        return;
+      }
+
+      if (p === '/api/sized-form' && req.method === 'POST') {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const sp = new URLSearchParams(raw);
+        const page = Math.max(1, Number(sp.get('page') || 1));
+        const size = Math.max(1, Number(sp.get('pageSize') || 4));
+        const total = 25;
+        const start = (page - 1) * size;
+        const list = [];
+        for (let i = start; i < Math.min(total, start + size); i++) {
+          list.push({ id: i + 1, name: '表单条目 ' + String(i + 1).padStart(2, '0') });
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 0, data: { list, total, page, size } }));
+        return;
+      }
+
       if (p === '/api/cookie.json') {
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',

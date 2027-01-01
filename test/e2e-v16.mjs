@@ -58,6 +58,24 @@ async function lastCopied(page) {
   });
 }
 
+
+async function clickAction(page, id) {
+  const el = page.locator('#' + id);
+  if (!(await el.isVisible())) {
+    const menu = await page.evaluate((bid) => {
+      const b = document.getElementById(bid);
+      const m = b && b.closest('.menu');
+      return m ? m.id : '';
+    }, id);
+    if (menu) {
+      await page.locator('[data-menu="' + menu + '"]').click();
+      await page.waitForTimeout(120);
+    }
+  }
+  await el.click();
+  await page.waitForTimeout(80);
+}
+
 const server = await startServer(0);
 console.log('测试页：' + server.url + '/test-v16.html');
 
@@ -128,7 +146,7 @@ try {
   await popup.waitForFunction(() => document.getElementById('previewMeta').textContent.includes('2'));
   const bigPreview = await popup.locator('#previewTable').innerText();
   check('预览保留 19 位订单号原值', bigPreview.includes('1234567890123456789') && bigPreview.includes('9007199254740993'), bigPreview.replace(/\s+/g, ' ').slice(0, 140));
-  await popup.click('#copyRawBtn');
+  await clickAction(popup, 'copyRawBtn');
   await popup.waitForTimeout(150);
   const rawBig = await lastCopied(popup);
   check('复制完整响应时大整数以字符串保真', rawBig.includes('"orderNo": "1234567890123456789"') && rawBig.includes('"orderNo": "9007199254740993"'), rawBig.slice(0, 160));
@@ -157,7 +175,7 @@ try {
   await openSettings(popup);
   await popup.uncheck('#redactToggle');
   await closeSettings(popup);
-  await popup.click('#pythonBtn');
+  await clickAction(popup, 'pythonBtn');
   await popup.waitForFunction(() => document.getElementById('toast').textContent.includes('Python requests'));
   const pyCookie = await lastCopied(popup);
   check('Python 代码附带 HttpOnly Cookie', pyCookie.includes('jc_sid=httponly123') && pyCookie.includes('import requests'), pyCookie.split('\n').filter((l) => l.includes('cookie')).join(' | ').slice(0, 120));
@@ -168,21 +186,21 @@ try {
   /* 5. 脱敏 */
   await selectByUrl(popup, '/api/echo');
   await popup.waitForFunction(() => document.getElementById('dUrl').textContent.includes('/api/echo'));
-  await popup.click('#pythonBtn');
+  await clickAction(popup, 'pythonBtn');
   await popup.waitForTimeout(200);
   const pyRedacted = await lastCopied(popup);
   check('默认脱敏：Python 代码不含 Authorization 与密码明文',
     !pyRedacted.includes('topsecret-token') && !pyRedacted.includes('p@ss') && pyRedacted.includes('REDACTED'),
     pyRedacted.split('\n').filter((l) => l.includes('REDACTED')).join(' | ').slice(0, 160));
-  await popup.click('#copyRawBtn');
+  await clickAction(popup, 'copyRawBtn');
   await popup.waitForTimeout(200);
   const rawRedacted = await lastCopied(popup);
   check('默认脱敏：复制完整 JSON 时敏感字段被替换', !rawRedacted.includes('p@ss') && rawRedacted.includes('REDACTED:password'), rawRedacted.slice(0, 200));
-  await popup.click('#curlBtn');
+  await clickAction(popup, 'curlBtn');
   await popup.waitForTimeout(200);
   const curlRedacted = await lastCopied(popup);
   check('cURL 可复制且默认脱敏', curlRedacted.startsWith('curl ') && curlRedacted.includes('-X POST') && !curlRedacted.includes('topsecret-token') && curlRedacted.includes('x-test-header'), curlRedacted.split('\n').slice(0, 3).join(' | ').slice(0, 140));
-  await popup.click('#fetchBtn');
+  await clickAction(popup, 'fetchBtn');
   await popup.waitForTimeout(200);
   const fetchRedacted = await lastCopied(popup);
   check('fetch 代码可复制且默认脱敏', fetchRedacted.includes('await fetch(') && fetchRedacted.includes('"method": "POST"'.replace('"method": ', 'method: ')) && !fetchRedacted.includes('topsecret-token'), fetchRedacted.split('\n').slice(1, 3).join(' | ').slice(0, 140));
@@ -191,7 +209,7 @@ try {
   await popup.uncheck('#redactToggle');
   await popup.waitForTimeout(150);
   await closeSettings(popup);
-  await popup.click('#pythonBtn');
+  await clickAction(popup, 'pythonBtn');
   await popup.waitForTimeout(200);
   const pyPlain = await lastCopied(popup);
   check('关闭脱敏后代码包含原始凭据', pyPlain.includes('topsecret-token') && pyPlain.includes('p@ss'), pyPlain.split('\n').filter((l) => l.includes('topsecret')).join(' | ').slice(0, 100));
