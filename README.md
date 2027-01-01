@@ -1,14 +1,42 @@
+<div align="center">
+
 # ApiSheet
 
-**接口数据，一键成表。** 一个开源、纯本地的 Chrome / Edge 浏览器扩展（Manifest V3）：自动捕获网页发出的 **JSON / HTML 表格接口响应**，按接口归类、点选定位，选数据表、勾字段、筛数据行，然后导出 **美化 Excel（.xlsx）**、CSV，复制表格 / JSON，或一键生成可运行的 **Python requests / cURL / fetch** 代码；还支持自动翻页合并、HAR 导入导出与凭据脱敏。
+**接口数据，一键成表。**
 
+开源、纯本地的 Chrome / Edge 浏览器扩展（Manifest V3）：自动捕获网页接口，选数据表、勾字段、筛数据行，一键导出美化 Excel / CSV。
+
+[![Release](https://img.shields.io/github/v/release/TechEden/apisheet?color=1c7c55&label=Release)](https://github.com/TechEden/apisheet/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1c7c55.svg)](LICENSE)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-1c7c55)
 ![Chrome 114+](https://img.shields.io/badge/Chrome-114%2B-1c7c55)
+[![Stars](https://img.shields.io/github/stars/TechEden/apisheet?color=1c7c55&label=Stars)](https://github.com/TechEden/apisheet/stargazers)
 
-![ApiSheet 界面预览](docs/screenshot-popup.png)
+<img src="docs/screenshot-popup.png" alt="ApiSheet 界面预览" width="100%" />
 
-当前版本：**1.8.0**。更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-menu.png`（操作菜单）、`docs/screenshot-replay.png`（翻页抓取）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）、`docs/screenshot-theme-blue.png` / `screenshot-theme-violet.png` / `screenshot-theme-amber.png`（移动蓝 / 极光紫 / 琥珀橙配色）。
+</div>
+
+## ✨ 30 秒了解
+
+| 能力 | 说明 |
+| --- | --- |
+| 🧲 **自动捕获** | `fetch` / XHR 的 JSON、HTML 表格、HTML 片段 + 尾部 JSON 混合响应；支持同源 / 跨域 **iframe**；大整数保真 |
+| 🧩 **自动识别表格** | 顶层数组、`data.list`、键值映射 `{id:{...}}`、单条记录；HTML 表头识别（`thead` / `th` / `colspan` / `rowspan`） |
+| 🛠 **整理与筛选** | 按接口归类、收藏、**屏蔽轮询接口**、字段勾选并记忆、行筛选、列排序 / 重命名 / 调序 / 列宽记忆 |
+| 📤 **一键导出** | 美化 Excel（微软雅黑 9 号、冻结首行、自动筛选、斑马纹、DEFLATE）、CSV、TSV、JSON、多 Sheet 批量导出 |
+| 🧪 **复现与调试** | 复制 Python / cURL / fetch（默认脱敏、可带 HttpOnly Cookie）、翻页抓取、**修改每页数量重新发包**、HAR 导入导出 |
+| 🎨 **界面与主题** | 右侧 Side Panel + 浮窗 + 大屏；**森林绿 / 移动蓝 / 极光紫 / 琥珀橙** 四套主题，适配系统深浅色 |
+| 🔒 **纯本地** | 解析、导出、偏好保存都在浏览器内完成，无网络请求、无统计、无远程代码 |
+
+## 🎨 配色主题
+
+设置 → 外观配色 一键切换，选择会持久保存，四套主题均适配系统深色模式。
+
+| 森林绿（默认） | 移动蓝 | 极光紫 | 琥珀橙 |
+| --- | --- | --- | --- |
+| <img src="docs/screenshot-popup.png" width="240" /> | <img src="docs/screenshot-theme-blue.png" width="240" /> | <img src="docs/screenshot-theme-violet.png" width="240" /> | <img src="docs/screenshot-theme-amber.png" width="240" /> |
+
+> 更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-menu.png`（操作菜单）、`docs/screenshot-replay.png`（翻页抓取）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。当前版本：**1.8.0**。
 
 ## 它能做什么
 
@@ -65,14 +93,14 @@
 2. 点击工具栏图标打开右侧面板；左侧按接口归类，最新在上。
 3. 展开某个接口分组，或点「最新」查看最近一次响应；也可用搜索框过滤 URL / 方法 / 状态码。工具条里「全部展开 / 全部收起」一次展开或收起全部，「按接口 / 按时间」切换排列方式，「只看收藏」过滤出星标接口。设置里可选择去重范围为同完整 URL 或同接口路径。
 4. 右侧选择数据表、点击列标签控制导出字段、输入行筛选关键词；点表头排序、双击重命名、拖动列标签 / 表头调序、拖表头右边缘调列宽。
-5. 导出 Excel / CSV，或复制表格 / JSON / 完整响应；点 **Python** / **cURL** / **fetch** 复制可运行请求代码（默认脱敏，可附带 HttpOnly Cookie）。
+5. 导出 Excel / CSV，或复制表格 / JSON；在 **更多 ▾ → 复制完整响应 / 复制接口地址**，在 **复制代码 ▾** 里复制 Python / cURL / fetch 可运行代码（默认脱敏，可附带 HttpOnly Cookie）。
 6. 需要整表数据时点 **翻页抓取**：选择识别到的分页参数、起始值、步长与最多页数，开始后自动循环请求并合并成新条目；页数填 1 即重放一次。
 7. 找不到数据时，点顶栏「定位」，再点击页面上对应的文字 / 单元格，扩展会自动匹配接口与数据行。
 8. 需要大屏时点展开图标；需要贴在页面上时点浮窗图标。
 9. 多接口合并导出：勾选左侧方框或分组方框 →「导出所选为 Excel（多 Sheet）」。
-10. 设置菜单里可：开关脱敏 / Cookie / 刷新不丢、按站点配置正则过滤规则、导出全部为 HAR、导入 HAR 文件。
+10. 设置菜单里可：切换配色主题、开关脱敏 / Cookie / 刷新不丢、管理已屏蔽接口、按站点配置正则过滤规则、导出全部为 HAR、导入 HAR 文件。
 
-> 捕获数据默认只保存在当前标签页内存：**刷新页面即开始新的一批**；开启「刷新不丢」后刷新会恢复同源捕获。最多保留 300 条，单条上限 12 MB。只注入主框架，不含 iframe。
+> 捕获数据默认只保存在当前标签页内存：**刷新页面即开始新的一批**；开启「刷新不丢」后刷新会恢复同源捕获。最多保留 300 条，单条上限 12 MB。支持同源 / 跨域 iframe（子 frame 的响应会转发到顶层标签页统一汇总）。
 
 ## 代码生成与脱敏说明
 
