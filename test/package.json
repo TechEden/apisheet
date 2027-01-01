@@ -8,7 +8,8 @@
     "unit": "node unit.mjs",
     "e2e:parsing": "node e2e-parsing.mjs",
     "e2e:iframe": "node e2e-iframe.mjs",
-    "e2e:v173": "node e2e-v173.mjs"
+    "e2e:v173": "node e2e-v173.mjs",
+    "e2e:v19": "node e2e-v19.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"

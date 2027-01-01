@@ -96,10 +96,10 @@
       <button id="exportHarBtn" class="settings-action" type="button">导出全部捕获为 HAR（.har）</button>
       <button id="importHarBtn" class="settings-action" type="button">导入 HAR 文件…</button>
       <input id="harFileInput" type="file" accept=".har,.json,application/json" hidden>
-      <button id="resetPrefsBtn" class="settings-action" type="button">清除记住的字段 / 数据表选择</button>
+      <button id="resetPrefsBtn" class="settings-action" type="button">清除记住的字段 / 数据表 / 抓取方案</button>
       <button id="resetFavoritesBtn" class="settings-action" type="button">清除全部接口收藏</button>
     </div>
-    <p class="settings-note">相同接口路径的字段、数据表、列顺序 / 别名 / 列宽与排序会自动记忆；行筛选只在本次面板中生效。</p>
+    <p class="settings-note">相同接口路径的字段、数据表、列顺序 / 别名 / 列宽、排序、行筛选与翻页方案（分页参数、起始值、步长、页数、每页数量、间隔）会自动记忆；下次打开「翻页抓取」可直接按方案抓取并导出。</p>
   </div>
 
   <main class="layout">
@@ -129,7 +129,7 @@
             <span id="dUrl" class="entry-url"></span>
           </div>
           <div class="head-actions">
-            <button id="replayBtn" class="btn accent xs" type="button" title="重放当前请求、修改每页数量，或自动翻页抓取全部页面并合并成一张表">翻页抓取</button>
+            <button id="replayBtn" class="btn accent xs" type="button" title="重放当前请求、修改每页数量，或自动翻页抓取全部页面并合并成一张表（JSON 与 HTML 表格响应均支持）">翻页抓取</button>
             <div class="menu" id="codeMenu">
               <button class="btn ghost xs menu-trigger" type="button" data-menu="codeMenu" aria-haspopup="true" aria-expanded="false" title="复制可直接运行的请求代码">复制代码 <span class="caret">▾</span></button>
               <div class="menu-pop" role="menu" hidden>
@@ -165,6 +165,16 @@
             <label class="lbl" for="replaySize">每页数量</label>
             <input id="replaySize" class="replay-num" type="number" min="1" step="1" title="修改后重新发包，向服务器请求更多 / 更少的数据；页数填 1 表示只重放一次">
             <span id="replaySizeKey" class="muted"></span>
+          </div>
+          <div class="replay-row">
+            <label class="lbl" for="replayDelay">每页间隔</label>
+            <input id="replayDelay" class="replay-num" type="number" min="0" max="5000" step="50" value="300" title="每页请求之间的等待时间（毫秒），避免请求过快被接口限流">
+            <span class="muted">毫秒</span>
+            <label class="empty-col-check" title="默认遇到与前面重复的页面会停止；勾选后即使提示重复也按页数继续抓取">
+              <input type="checkbox" id="replayForce"> <span>重复页也继续</span>
+            </label>
+            <span class="flex-spacer"></span>
+            <button id="replayPlanBtn" class="btn ghost xs" type="button" hidden title="按上次保存的方案（翻页参数 / 起始 / 步长 / 页数 / 每页数量 / 间隔 / 行筛选 / 选表 / 导出列）重新抓取并直接导出 Excel">按方案抓取并导出</button>
           </div>
           <div class="replay-row">
             <span id="replayHint" class="muted grow"></span>

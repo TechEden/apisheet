@@ -26,6 +26,11 @@ const FIXTURES = {
 };
 
 export function startServer(port = 0) {
+  let flakyPage2Failures = 1;
+  const htmlTable = (title, rows) => '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + title + '</title></head><body>' +
+    '<table id="cust"><thead><tr><th>客户名称</th><th>状态</th><th>金额</th><th>地区</th></tr></thead><tbody>' +
+    rows.join('') + '</tbody></table></body></html>';
+  const custRow = (k) => '<tr><td>客户 ' + String(k).padStart(2, '0') + '</td><td>' + (k % 2 === 0 ? '停用' : '正常') + '</td><td>' + (k * 100) + '</td><td>北京</td></tr>';
   const server = http.createServer(async (req, res) => {
     try {
       const u = new URL(req.url, 'http://127.0.0.1');
@@ -179,6 +184,78 @@ export function startServer(port = 0) {
         const data = await readFile(join(here, 'fixtures', 'table.html'));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(data);
+        return;
+      }
+
+      /* HTML 表格分页（17 条，size 默认 5）：验证 HTML 响应翻页抓取 */
+      if (p === '/api/paged.html') {
+        const page = Math.max(1, Number(u.searchParams.get('page') || 1));
+        const size = Math.max(1, Number(u.searchParams.get('size') || 5));
+        const total = 17;
+        const start = (page - 1) * size;
+        const rows = [];
+        for (let k = start + 1; k <= Math.min(total, start + size); k++) rows.push(custRow(k));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(htmlTable('paged', rows));
+        return;
+      }
+
+      /* HTML 片段 + 尾部 JSON 的混合响应（text/plain 嗅探）分页：7 条，size 默认 3 */
+      if (p === '/api/paged-hybrid') {
+        const page = Math.max(1, Number(u.searchParams.get('page') || 1));
+        const size = Math.max(1, Number(u.searchParams.get('size') || 3));
+        const total = 7;
+        const start = (page - 1) * size;
+        const rows = [];
+        for (let k = start + 1; k <= Math.min(total, start + size); k++) rows.push(custRow(k));
+        const part = '<__part_ab12>' + htmlTable('hybrid', rows) + '</__part_ab12>';
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(part + '\n{"context":{"version":"1"},"COUNT":' + total + '}');
+        return;
+      }
+
+      /* 第 2 页首次请求返回 500，重试后成功：验证重试机制（10 条，size 默认 4） */
+      if (p === '/api/flaky.html') {
+        const page = Math.max(1, Number(u.searchParams.get('page') || 1));
+        const size = Math.max(1, Number(u.searchParams.get('size') || 4));
+        if (page === 2 && flakyPage2Failures > 0) {
+          flakyPage2Failures--;
+          res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('temporary error');
+          return;
+        }
+        const total = 10;
+        const start = (page - 1) * size;
+        const rows = [];
+        for (let k = start + 1; k <= Math.min(total, start + size); k++) rows.push(custRow(k));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(htmlTable('flaky', rows));
+        return;
+      }
+
+      /* 第 2 页总是 503：验证失败页跳过并继续抓取（9 条，size 默认 3） */
+      if (p === '/api/paged-skip.html') {
+        const page = Math.max(1, Number(u.searchParams.get('page') || 1));
+        if (page === 2) {
+          res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('page unavailable');
+          return;
+        }
+        const size = Math.max(1, Number(u.searchParams.get('size') || 3));
+        const total = 9;
+        const start = (page - 1) * size;
+        const rows = [];
+        for (let k = start + 1; k <= Math.min(total, start + size); k++) rows.push(custRow(k));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(htmlTable('skip', rows));
+        return;
+      }
+
+      /* 忽略 page 参数，永远返回同一页：验证整页签名判重（可勾选「重复页也继续」强制抓取） */
+      if (p === '/api/stuck.html') {
+        const rows = ['<tr><td>固定客户 A</td><td>正常</td><td>100</td><td>北京</td></tr>', '<tr><td>固定客户 B</td><td>正常</td><td>200</td><td>北京</td></tr>'];
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(htmlTable('stuck', rows));
         return;
       }
 

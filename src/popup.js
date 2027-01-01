@@ -31,7 +31,7 @@
     current: null, // { id, json, tables }
     view: null, // { columns, rows } 全部列
     configs: new Map(), // id -> { path, hidden: Set, rowFilter, emptyShown: Set, sort, renames, order, widths }
-    prefs: { dedupe: false, profiles: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {}, blocked: {}, theme: 'green' },
+    prefs: { dedupe: false, profiles: {}, plans: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {}, blocked: {}, theme: 'green' },
     localEntries: [], // 翻页合并 / HAR 导入产生的本地条目
     siteHost: '',
     filterRules: { include: '', exclude: '', sameHost: false },
@@ -193,6 +193,7 @@
             state.prefs = {
               dedupe: !!saved.dedupe,
               profiles: saved.profiles && typeof saved.profiles === 'object' ? saved.profiles : {},
+              plans: saved.plans && typeof saved.plans === 'object' ? saved.plans : {},
               favorites: saved.favorites && typeof saved.favorites === 'object' ? saved.favorites : {},
               dedupeMode: saved.dedupeMode === 'path' ? 'path' : 'url',
               redact: saved.redact !== false,
@@ -271,10 +272,13 @@
     var meta = findEntry(state.currentId);
     if (!cfg || !meta) return;
     var key = profileKey(meta.url);
+    /* 翻页合并条目的数据表根路径是 $，保存时写回原接口的表路径，避免污染原接口记忆 */
+    var keepPath = (meta && meta.sourcePath) ? meta.sourcePath : cfg.path;
     state.prefs.profiles[key] = {
-      path: cfg.path,
+      path: keepPath,
       hidden: Array.from(cfg.hidden),
       emptyShown: Array.from(cfg.emptyShown || []),
+      rowFilter: cfg.rowFilter || '',
       sort: cfg.sort || null,
       renames: cfg.renames || {},
       order: Array.isArray(cfg.order) ? cfg.order : null,
@@ -1009,13 +1013,26 @@
       cfg = {
         path: saved && saved.path ? saved.path : tables[0] ? tables[0].path : '$',
         hidden: new Set(saved && Array.isArray(saved.hidden) ? saved.hidden : []),
-        rowFilter: '',
+        rowFilter: saved && saved.rowFilter ? String(saved.rowFilter) : '',
         emptyShown: emptyShownSet(saved),
         sort: saved && saved.sort && saved.sort.key ? { key: saved.sort.key, dir: saved.sort.dir === 'desc' ? 'desc' : 'asc' } : null,
         renames: saved && saved.renames && typeof saved.renames === 'object' ? Object.assign({}, saved.renames) : {},
         order: saved && Array.isArray(saved.order) ? saved.order.slice() : null,
         widths: saved && saved.widths && typeof saved.widths === 'object' ? Object.assign({}, saved.widths) : {}
       };
+      /* 翻页合并条目：数据表根路径变成 $，沿用原接口保存的选表 / 列设置与行筛选 */
+      if (saved && saved.path && !tables.some(function (t) {
+        return t.path === cfg.path;
+      })) {
+        if (cur.replayPath && tables.some(function (t) {
+          return t.path === cur.replayPath;
+        })) {
+          cfg.path = cur.replayPath;
+        } else if (saved.path === '$' && tables.length && tables[0].kind === 'html') {
+          /* 极端情况：合并条目曾把 $ 写回配置，打开原 HTML 表格条目时回落到第一个 HTML 表 */
+          cfg.path = tables[0].path;
+        }
+      }
       state.configs.set(cur.id, cfg);
     }
     if (!tables.some(function (t) {
@@ -1763,6 +1780,7 @@
       cfg.rowFilter = res.rowFilter || '';
       computeView();
       renderDetail();
+      persistConfig();
     }
     renderList(true);
     var groupEl = document.querySelector('.group-item[data-key="' + groupKey(meta) + '"]');
@@ -1913,7 +1931,7 @@
               cfg = {
                 path: saved.path || '$',
                 hidden: new Set(Array.isArray(saved.hidden) ? saved.hidden : []),
-                rowFilter: '',
+                rowFilter: saved.rowFilter ? String(saved.rowFilter) : '',
                 emptyShown: emptyShownSet(saved),
                 sort: saved.sort || null,
                 renames: saved.renames && typeof saved.renames === 'object' ? saved.renames : {},
@@ -2157,13 +2175,39 @@
     return where === 'query' ? 'URL' : where === 'body' ? 'JSON 体' : '表单体';
   }
 
+  /* 抓取方案：按接口路径记住页码 / 每页数量 / 间隔等，下次一键重抓 */
+  function planOfUrl(url) {
+    if (!url) return null;
+    var plans = state.prefs.plans || {};
+    return plans[profileKey(url)] || null;
+  }
+
+  function saveReplayPlan(url, cand, start, step, max, sizeVal, delay, force) {
+    if (!url) return;
+    if (!state.prefs.plans) state.prefs.plans = {};
+    state.prefs.plans[profileKey(url)] = {
+      param: cand ? { where: cand.where, key: cand.key, mode: cand.mode } : null,
+      start: start,
+      step: step,
+      max: max,
+      size: sizeVal,
+      delay: delay,
+      force: !!force,
+      updated: Date.now()
+    };
+    var keys = Object.keys(state.prefs.plans);
+    if (keys.length > MAX_PROFILES) {
+      keys.sort(function (a, b) {
+        return (state.prefs.plans[a].updated || 0) - (state.prefs.plans[b].updated || 0);
+      });
+      for (var i = 0; i < keys.length - MAX_PROFILES; i++) delete state.prefs.plans[keys[i]];
+    }
+    savePrefs(false);
+  }
+
   function openReplayPanel() {
     if (!state.current || !state.current.request || !state.current.request.url) {
       toast('该记录没有捕获到请求信息，无法重放');
-      return;
-    }
-    if (state.current.kind === 'html') {
-      toast('HTML 表格响应暂不支持翻页抓取');
       return;
     }
     var cands = detectPaging(state.current.request);
@@ -2181,9 +2225,12 @@
       sel.appendChild(opt0);
     }
     var first = cands[0] || null;
+    sel.value = first ? '0' : '';
     $('replayStart').value = first ? String(first.value) : '1';
     $('replayStep').value = String(first && first.step ? first.step : 1);
     $('replayMax').value = cands.length ? '10' : '1';
+    $('replayDelay').value = '300';
+    $('replayForce').checked = false;
     var sizeCands = detectPageSize(state.current.request);
     state.replaySizes = sizeCands;
     state.replaySize = sizeCands[0] || null;
@@ -2196,10 +2243,40 @@
       $('replaySize').value = '';
       $('replaySizeKey').textContent = '';
     }
-    var sizeTip = state.replaySize ? ' 可修改「每页数量」后重新发包（例如改成 100）；' : '';
-    $('replayHint').textContent = (cands.length
-      ? '将按参数递增请求多页并自动合并；遇到空页 / 重复页 / 不足一页自动停止。页数填 1 即只重放一次。'
-      : '未识别到 page / offset 等分页参数：页数填 1 可重放当前请求一次。') + sizeTip;
+
+    /* 载入上次保存的方案（翻页参数 / 起始 / 步长 / 页数 / 每页数量 / 间隔 / 重复页继续） */
+    var meta = findEntry(state.currentId);
+    var plan = planOfUrl((meta && meta.url) || state.current.request.url);
+    var planMatched = false;
+    if (plan) {
+      if (plan.param && cands.length) {
+        for (var pi = 0; pi < cands.length; pi++) {
+          if (cands[pi].where === plan.param.where && cands[pi].key === plan.param.key) {
+            sel.value = String(pi);
+            planMatched = true;
+            break;
+          }
+        }
+      }
+      if (planMatched) {
+        if (plan.start != null && isFinite(Number(plan.start))) $('replayStart').value = String(plan.start);
+        if (plan.step != null && isFinite(Number(plan.step)) && Number(plan.step) !== 0) $('replayStep').value = String(plan.step);
+      }
+      if (plan.max != null && isFinite(Number(plan.max)) && Number(plan.max) >= 1) $('replayMax').value = String(Math.min(100, Math.trunc(Number(plan.max))));
+      if (state.replaySize && plan.size != null && isFinite(Number(plan.size)) && Number(plan.size) > 0) $('replaySize').value = String(plan.size);
+      if (plan.delay != null && isFinite(Number(plan.delay)) && Number(plan.delay) >= 0) $('replayDelay').value = String(Math.min(5000, Math.trunc(Number(plan.delay))));
+      $('replayForce').checked = !!plan.force;
+    }
+    $('replayPlanBtn').hidden = !plan;
+
+    var kind = state.current.kind || 'json';
+    var hint = cands.length
+      ? '将按参数递增请求多页并自动合并；每页失败自动重试 2 次，失败页跳过继续，遇到空页 / 重复页 / 不足一页自动停止。页数填 1 即只重放一次。'
+      : '未识别到 page / offset 等分页参数：页数填 1 可重放当前请求一次。';
+    if (kind === 'html' || kind === 'hybrid') hint += ' 当前为 HTML 表格 / 混合响应，将按所选数据表解析每页表格后合并。';
+    if (state.replaySize) hint += ' 可修改「每页数量」后重新发包（例如改成 100）。';
+    if (plan) hint += ' 已载入上次方案' + (planMatched || !plan.param ? '' : '（翻页参数已变化）') + '，可点「按方案抓取并导出」。';
+    $('replayHint').textContent = hint;
     $('replayStatus').textContent = '';
     $('replayPanel').hidden = false;
   }
@@ -2244,12 +2321,104 @@
     return { url: url.href, method: method, headers: headers, body: body };
   }
 
+  /* 短字符串哈希（FNV-1a），用于整页签名 */
+  function hashStr(s) {
+    s = String(s == null ? '' : s);
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  /* 整页签名：行数 + 首行 / 中间行 / 末行 + 列名哈希，避免只看首行误判重复页 */
+  function pageSignature(rows, columns) {
+    var n = rows.length;
+    var first = '';
+    var mid = '';
+    var last = '';
+    try {
+      first = JSON.stringify(rows[0]);
+      last = JSON.stringify(rows[n - 1]);
+      mid = n > 2 ? JSON.stringify(rows[Math.floor(n / 2)]) : '';
+    } catch (e) {
+      first = String(rows[0]);
+      last = String(rows[n - 1]);
+    }
+    return n + ':' + hashStr(first) + ':' + hashStr(mid) + ':' + hashStr(last) + ':' + hashStr((columns || []).join('|'));
+  }
+
+  /* 可被 AbortController 打断的等待 */
+  function replaySleep(ms, signal) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = null;
+      var finish = function () {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      var onAbort = function () { finish(); };
+      timer = setTimeout(finish, Math.max(0, ms || 0));
+      if (signal) {
+        if (signal.aborted) { finish(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+  }
+
+  /*
+   * 解析一页响应：JSON、HTML 表格、以及 HTML + 尾部 JSON 混合响应都走 analyzeText，
+   * 按数据表路径（如 data.list / table[0]）取出这一页的数据行。
+   * HTML 表格转成以列名为键的对象数组，便于和 JSON 页统一合并。
+   */
+  function extractReplayPage(text, path) {
+    var analysis = null;
+    try { analysis = FLAT.analyzeText(text); } catch (e) { analysis = null; }
+    if (!analysis || !analysis.tables || !analysis.tables.length) return { rows: [], columns: null, kind: 'none' };
+    var tables = analysis.tables;
+    var wanted = null;
+    var i;
+    for (i = 0; i < tables.length; i++) {
+      if (tables[i].path === path) { wanted = tables[i]; break; }
+    }
+    if (!wanted) {
+      /* 路径对不上时：优先第一个 HTML 表，其次最大表（兼容翻页合并条目与原表 path 变化） */
+      for (i = 0; i < tables.length; i++) {
+        if (tables[i].kind === 'html') { wanted = tables[i]; break; }
+      }
+      if (!wanted) wanted = tables[0];
+    }
+    if (!wanted) return { rows: [], columns: null, kind: 'none' };
+    if (wanted.kind === 'html') {
+      var cols = (wanted.columns || []).slice();
+      var objs = (wanted.data || []).map(function (line) {
+        var o = {};
+        for (var ci = 0; ci < cols.length; ci++) {
+          o[cols[ci]] = line[ci] === undefined || line[ci] === null ? '' : line[ci];
+        }
+        return o;
+      });
+      return { rows: objs, columns: cols, kind: 'html' };
+    }
+    if (!analysis.json) return { rows: [], columns: null, kind: 'none' };
+    var rows = [];
+    try { rows = FLAT.rowsAt(analysis.json, wanted.path); } catch (e) { rows = []; }
+    if ((!rows || !rows.length) && path && path !== wanted.path) {
+      try { rows = FLAT.rowsAt(analysis.json, path); } catch (e) { rows = []; }
+    }
+    return { rows: rows || [], columns: null, kind: 'json' };
+  }
+
   async function runReplay() {
-    if (state.replayRunning || !state.current) return;
+    if (state.replayRunning || !state.current) return false;
     var req = state.current.request;
     if (!req || !req.url) {
       toast('该记录没有捕获到请求信息');
-      return;
+      return false;
     }
     var selVal = $('replayParam').value;
     var cand = selVal !== '' && state.replayCandidates[Number(selVal)] ? state.replayCandidates[Number(selVal)] : null;
@@ -2260,6 +2429,10 @@
     var max = parseInt($('replayMax').value, 10);
     if (!isFinite(max) || max < 1) max = 1;
     if (max > 100) max = 100;
+    var delay = parseInt($('replayDelay') ? $('replayDelay').value : '300', 10);
+    if (!isFinite(delay) || delay < 0) delay = 300;
+    if (delay > 5000) delay = 5000;
+    var force = !!($('replayForce') && $('replayForce').checked);
     var sizeCand = state.replaySize || null;
     var sizeVal = null;
     if (sizeCand && !$('replaySizeRow').hidden) {
@@ -2269,56 +2442,104 @@
     var cfg = currentConfig();
     /* 从「翻页合并」生成的条目再次重放时，沿用合并前的数据表路径 */
     var path = (state.current && state.current.replayPath) || (cfg ? cfg.path : '$');
+    var meta = findEntry(state.currentId);
+    saveReplayPlan((meta && meta.url) || req.url, cand, start, step, max, sizeVal, delay, force);
 
     var controller = new AbortController();
     state.replayAbort = controller;
     state.replayRunning = true;
     $('replayRunBtn').disabled = true;
     $('replayCancelBtn').disabled = false;
+    $('replayPlanBtn').hidden = false;
+    $('replayPlanBtn').disabled = true;
     $('replayStatus').textContent = '准备请求…';
 
     var rows = [];
     var pages = 0;
+    var failedPages = 0;
+    var failedStreak = 0;
     var firstCount = 0;
     var stopReason = '';
-    var seenFirst = new Set();
+    var seenSig = new Set();
+    var anyHtml = false;
+    var MAX_RETRY = 2;
     try {
       for (var i = 0; i < max; i++) {
         if (controller.signal.aborted) { stopReason = '已取消'; break; }
         var val = start + i * step;
         var built = buildReplayRequest(req, cand, val, sizeCand, sizeVal);
-        $('replayStatus').textContent = '正在抓取第 ' + (i + 1) + ' / ' + max + ' 页' +
-          (cand ? '（' + cand.key + '=' + val + '）' : '（重放）') + '… 已合并 ' + rows.length + ' 行';
-        var resp;
-        try {
-          resp = await fetch(built.url, {
-            method: built.method,
-            headers: built.headers,
-            body: built.body,
-            credentials: 'include',
-            cache: 'no-store',
-            signal: controller.signal
-          });
-        } catch (err) {
-          stopReason = err && err.name === 'AbortError' ? '已取消' : '请求失败：' + (err && err.message ? err.message : err);
+        var label = '第 ' + (i + 1) + ' / ' + max + ' 页' + (cand ? '（' + cand.key + '=' + val + '）' : '（重放）');
+        if (i > 0 && delay > 0) {
+          $('replayStatus').textContent = '等待 ' + delay + 'ms 后抓取' + label + '… 已合并 ' + rows.length + ' 行';
+          await replaySleep(delay, controller.signal);
+          if (controller.signal.aborted) { stopReason = '已取消'; break; }
+        }
+        var page = null;
+        var lastErr = '';
+        var attempt = 0;
+        while (attempt <= MAX_RETRY) {
+          $('replayStatus').textContent = '正在抓取' + label + (attempt ? ' · 第 ' + attempt + ' 次重试' : '') + '… 已合并 ' + rows.length + ' 行';
+          try {
+            var resp = await fetch(built.url, {
+              method: built.method,
+              headers: built.headers,
+              body: built.body,
+              credentials: 'include',
+              cache: 'no-store',
+              signal: controller.signal
+            });
+            if (!resp.ok) {
+              lastErr = 'HTTP ' + resp.status;
+              /* 5xx / 429 / 408 重试；4xx 直接判定失败 */
+              if (!(resp.status >= 500 || resp.status === 429 || resp.status === 408)) break;
+            } else {
+              var text = await resp.text();
+              var parsed = extractReplayPage(text, path);
+              if (!parsed.rows.length) {
+                page = { rows: [], columns: parsed.columns, reason: '第 ' + (i + 1) + ' 页没有数据行' };
+                break;
+              }
+              page = parsed;
+              lastErr = '';
+              break;
+            }
+          } catch (err) {
+            if (err && err.name === 'AbortError') { lastErr = '已取消'; break; }
+            lastErr = '请求失败：' + (err && err.message ? err.message : err);
+          }
+          attempt++;
+          if (attempt > MAX_RETRY) break;
+          var wait = 300 * attempt + 200;
+          $('replayStatus').textContent = '第 ' + (i + 1) + ' 页失败（' + lastErr + '），' + wait + 'ms 后重试（' + attempt + ' / ' + MAX_RETRY + '）…';
+          await replaySleep(wait, controller.signal);
+          if (controller.signal.aborted) { lastErr = '已取消'; break; }
+        }
+        if (controller.signal.aborted || lastErr === '已取消') { stopReason = '已取消'; break; }
+        if (!page) {
+          failedPages++;
+          failedStreak++;
+          if (failedStreak >= 3) { stopReason = '连续 ' + failedStreak + ' 页失败（' + lastErr + '），已停止'; break; }
+          if (!cand || i + 1 >= max) {
+            stopReason = i > 0 ? '第 ' + (i + 1) + ' 页失败（' + lastErr + '）' : '请求失败：' + lastErr;
+            break;
+          }
+          /* 失败页跳过，继续抓下一页 */
+          continue;
+        }
+        if (!page.rows.length) { stopReason = page.reason || ('第 ' + (i + 1) + ' 页没有数据行'); break; }
+        var sig = pageSignature(page.rows, page.columns);
+        if (seenSig.has(sig) && !force) {
+          stopReason = '第 ' + (i + 1) + ' 页内容与前面重复（接口可能忽略分页参数；可勾选「重复页也继续」）';
           break;
         }
-        if (!resp.ok) { stopReason = '第 ' + (i + 1) + ' 页返回 HTTP ' + resp.status; break; }
-        var text = await resp.text();
-        var json;
-        try { json = FLAT.parseJsonLossless(text); } catch (e) { stopReason = '第 ' + (i + 1) + ' 页不是合法 JSON'; break; }
-        var pageRows = [];
-        try { pageRows = FLAT.rowsAt(json, path); } catch (e) {}
-        if (!pageRows.length) { stopReason = '第 ' + (i + 1) + ' 页没有数据行'; break; }
-        var sig;
-        try { sig = JSON.stringify(pageRows[0]); } catch (e) { sig = String(pageRows[0]); }
-        if (seenFirst.has(sig)) { stopReason = '第 ' + (i + 1) + ' 页内容与前面重复（接口可能忽略分页参数）'; break; }
-        seenFirst.add(sig);
-        if (i === 0) firstCount = pageRows.length;
-        rows = rows.concat(pageRows);
+        seenSig.add(sig);
+        failedStreak = 0;
+        if (page.kind === 'html') anyHtml = true;
+        if (i === 0) firstCount = page.rows.length;
+        rows = rows.concat(page.rows);
         pages++;
         if (!cand) { stopReason = '已重放一次'; break; }
-        if (i > 0 && pageRows.length < firstCount) { stopReason = '已到最后一页'; break; }
+        if (i > 0 && page.rows.length < firstCount) { stopReason = '已到最后一页'; break; }
         if (max === 1) { stopReason = '已抓取 1 页'; break; }
       }
     } finally {
@@ -2326,19 +2547,21 @@
       state.replayAbort = null;
       $('replayRunBtn').disabled = false;
       $('replayCancelBtn').disabled = true;
+      $('replayPlanBtn').disabled = false;
     }
 
     if (!rows.length) {
       $('replayStatus').textContent = '未抓到数据：' + (stopReason || '未知原因');
       toast('翻页抓取未获得数据：' + (stopReason || '未知原因'));
-      return;
+      return false;
     }
+    var failNote = failedPages ? '，失败 ' + failedPages + ' 页' : '';
     var entry = {
       id: 'r' + (++state.replaySeq) + '-' + Date.now().toString(36),
       url: req.url,
       method: req.method,
       status: 200,
-      contentType: 'application/json',
+      contentType: anyHtml ? 'text/html' : 'application/json',
       size: JSON.stringify(rows).length,
       transport: 'replay',
       time: Date.now(),
@@ -2348,14 +2571,17 @@
       request: req,
       local: true,
       replayPages: pages,
-      replayPath: path
+      replayFailed: failedPages,
+      replayPath: '$',
+      sourcePath: path
     };
     state.localEntries.push(entry);
     state.entries = mergeEntries(state.entries);
-    $('replayStatus').textContent = '完成：' + pages + ' 页，共 ' + rows.length + ' 行' + (stopReason ? '（' + stopReason + '）' : '');
+    $('replayStatus').textContent = '完成：' + pages + ' 页，共 ' + rows.length + ' 行' + failNote + (stopReason ? '（' + stopReason + '）' : '');
     renderAll();
     await selectEntry(entry.id);
-    toast('已合并 ' + pages + ' 页共 ' + rows.length + ' 行' + (stopReason ? ' · ' + stopReason : ''));
+    toast('已合并 ' + pages + ' 页共 ' + rows.length + ' 行' + failNote + (stopReason ? ' · ' + stopReason : ''));
+    return true;
   }
 
   /* ---------------- 事件 ---------------- */
@@ -2489,6 +2715,11 @@
       if (state.replayAbort) state.replayAbort.abort();
     });
     $('replayRunBtn').addEventListener('click', runReplay);
+    $('replayPlanBtn').addEventListener('click', async function () {
+      if (state.replayRunning) return;
+      var ok = await runReplay();
+      if (ok) await exportXlsx();
+    });
     $('replayParam').addEventListener('change', function (ev) {
       var c = ev.target.value !== '' ? state.replayCandidates[Number(ev.target.value)] : null;
       if (c) {
@@ -2701,7 +2932,10 @@
       if (!cfg) return;
       cfg.rowFilter = ev.target.value || '';
       clearTimeout(state.rowFilterTimer);
-      state.rowFilterTimer = setTimeout(renderPreview, 120);
+      state.rowFilterTimer = setTimeout(function () {
+        renderPreview();
+        persistConfig();
+      }, 120);
     });
 
     $('fullBtn').addEventListener('click', function () {
@@ -2772,8 +3006,9 @@
     });
 
     $('resetPrefsBtn').addEventListener('click', function () {
-      if (!window.confirm('清除所有接口已记住的数据表与字段选择？捕获的数据不会删除。')) return;
+      if (!window.confirm('清除所有接口已记住的数据表与字段选择、以及翻页抓取方案？捕获的数据不会删除。')) return;
       state.prefs.profiles = {};
+      state.prefs.plans = {};
       state.configs.clear();
       savePrefs(true);
       if (state.current) {
@@ -2782,7 +3017,7 @@
         renderDetail();
       }
       closeSettings();
-      toast('已清除字段与数据表选择记忆');
+      toast('已清除字段、数据表与抓取方案记忆');
     });
 
     $('copyUrlBtn').addEventListener('click', function () {
