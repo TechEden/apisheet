@@ -6,7 +6,8 @@
     "e2e": "node e2e.mjs",
     "e2e:v16": "node e2e-v16.mjs",
     "unit": "node unit.mjs",
-    "e2e:parsing": "node e2e-parsing.mjs"
+    "e2e:parsing": "node e2e-parsing.mjs",
+    "e2e:iframe": "node e2e-iframe.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"

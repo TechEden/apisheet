@@ -8,7 +8,7 @@
 
 ![ApiSheet 界面预览](docs/screenshot-popup.png)
 
-当前版本：**1.7.1**。更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-replay.png`（翻页抓取）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。
+当前版本：**1.7.2**。更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-replay.png`（翻页抓取）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。
 
 ## 它能做什么
 
@@ -39,6 +39,7 @@
 - **批量分组操作**：工具条「全部展开 / 全部收起」可一次展开或收起所有接口下的请求；「按接口 / 按时间」切换分组视图。
 - **HTML 文档表格**：识别返回 HTML 且含 `<table>` 的响应（上限 5 MB），用 DOM 解析为表格。自动把 `thead` / 全 `th` 的首行当作**表头**（表头文本作为列名，表头行不再混进数据），处理 `colspan` / `rowspan`，同名表头用 `th[col]` 区分（如 `状态 (STATUS_DESC)`），只有表头没有数据的空模板表直接跳过。
 - **混合响应（HTML 片段 + 尾部 JSON）**：老系统常见的 partial render 响应（`<__part_xxx> …html… </__part_xxx>` 后拼一段 `{"context":…,"data":…}`）会自动拆开分析——HTML 里有数据表时用 HTML 表（尾部 `context` / `COUNT` 等协议字段不会产生噪音候选）；HTML 只是表单壳、数据全在尾部 JSON 时（如详情页），自动改用 JSON 的 `data` 单条记录。**按内容嗅探，不依赖 `Content-Type`**（返回 `text/plain` 也能识别）。
+- **支持 iframe**：业务页面嵌在同源 / 跨域 iframe 里时，iframe 内发出的接口响应会转发到顶层标签页统一汇总，侧边面板照常显示，详情副标题会标注 `iframe: 主机/路径`。
 - **纯本地**：解析、导出、偏好保存均在浏览器内完成，不上传数据，不需要联网。
 
 ## 安装
@@ -98,7 +99,7 @@
 
 ## 已知限制
 
-- 捕获不到：内联 JSON、JSONP、WebSocket、iframe 内请求；非文本二进制响应（`application/octet-stream`、图片、音视频、字体、SSE、JS、CSS）按响应头跳过。
+- 捕获不到：内联 JSON、JSONP、WebSocket、Web Worker / Service Worker 内发出的请求；非文本二进制响应（`application/octet-stream`、图片、音视频、字体、SSE、JS、CSS）按响应头跳过。
 - `XMLHttpRequest` 且 `responseType = 'json'` 时浏览器已完成解析，超过 2^53 的整数无法还原；`responseType = '' / 'text' / 'blob' / 'arraybuffer'` 与 `fetch` 走原文解析可保真。
 - 翻页抓取只支持 JSON 接口；需要接口允许扩展直接请求（依赖登录态时由浏览器自动带 Cookie）；不支持需要动态签名的翻页参数。
 - 翻页合并条目与 HAR 导入条目保存在当前面板内存中，关闭 / 刷新面板后消失（可先导出 Excel 或 HAR）。
@@ -144,10 +145,12 @@ node unit.mjs
 CHROME_PATH=/path/to/chromium node e2e.mjs
 CHROME_PATH=/path/to/chromium node e2e-v16.mjs
 CHROME_PATH=/path/to/chromium node e2e-parsing.mjs
+CHROME_PATH=/path/to/chromium node e2e-iframe.mjs
 ```
 
 - `unit.mjs`：大整数保真、脱敏、cURL / fetch、HAR 导出导入的纯函数单元测试。
 - `e2e.mjs` 验证 **63 项**：捕获与归类（含 HTML 表格）、全部展开 / 全部收起、按接口 / 按时间切换、搜索、字段记忆、行筛选、空列隐藏、Excel 字体 / 字号 / 垂直居中 / 压缩、批量多 Sheet、单条删除、同完整 URL 与同接口路径去重、收藏持久化 / 只看收藏 / 收藏置顶 / 清除收藏、点选定位、Python 代码、页面浮窗、窄屏响应式、暂停 / 继续、清空与角标。
+- `e2e-iframe.mjs` 验证 **4 项**：同源 iframe、跨域 iframe 内的接口捕获、数据表预览与来源标注。
 - `e2e-parsing.mjs` 验证 **13 项**：HTML 表格表头识别、混合响应（`text/html` 与 `text/plain`）、空模板表跳过 + 尾部 JSON 单条记录、键值映射展开、Excel 导出与「完整响应」复制。
 - `e2e-v16.mjs` 验证 **33 项**：大整数保真、XHR blob / arraybuffer、HttpOnly Cookie、脱敏开关、cURL / fetch、列排序 / 重命名 / 拖动调序 / 列宽记忆、翻页合并（URL query 与 JSON body）、HAR 导出导入、站点正则过滤规则、刷新不丢持久化。
 

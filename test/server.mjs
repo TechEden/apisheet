@@ -45,6 +45,24 @@ export function startServer(port = 0) {
         return;
       }
 
+      /* iframe 测试页：?frame= 指定要嵌入的地址（可指向另一个端口的 server，用于跨域 iframe 测试） */
+      if (p === '/test-iframe.html') {
+        const frameSrc = u.searchParams.get('frame') || '/test-frame.html';
+        const html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>ApiSheet · iframe 测试页</title></head>' +
+          '<body><h1>iframe 测试页</h1><p>业务页面在下面的 iframe 里，由 iframe 发出接口请求。</p>' +
+          '<iframe id="biz" src="' + frameSrc.replace(/"/g, '&quot;') + '" width="640" height="320"></iframe></body></html>';
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
+      if (p === '/test-frame.html') {
+        const html = await readFile(join(here, 'test-frame.html'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
       if (p === '/api/echo' && req.method === 'POST') {
         let body = '';
         for await (const chunk of req) body += chunk;

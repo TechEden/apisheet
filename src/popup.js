@@ -1161,8 +1161,16 @@
     if (meta.transport) sub.push(meta.transport === 'xhr' ? 'XHR' : meta.transport);
     if (meta.time) sub.push(fmtTime(meta.time));
     if (meta.contentType) sub.push(String(meta.contentType).split(';')[0]);
+    if (meta.frame) {
+      try {
+        var fu = new URL(meta.frame);
+        sub.push('iframe: ' + fu.host + fu.pathname);
+      } catch (e) {
+        sub.push('iframe');
+      }
+    }
     $('dSub').textContent = sub.join(' · ');
-    $('dSub').title = sub.join(' · ');
+    $('dSub').title = sub.join(' · ') + (meta.frame ? '\n来源 frame: ' + meta.frame : '');
 
     var sel = $('tableSelect');
     sel.textContent = '';

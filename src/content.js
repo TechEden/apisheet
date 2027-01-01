@@ -8,6 +8,29 @@
   if (window.__JC_CONTENT_READY__) return;
   window.__JC_CONTENT_READY__ = true;
 
+  /*
+   * 子 frame（iframe）模式：不单独维护列表、不响应面板消息，
+   * 只把本 frame 里主世界钩到的响应原样转发给顶层 frame，由顶层统一解析、去重和展示。
+   */
+  var IS_SUBFRAME = false;
+  try { IS_SUBFRAME = window.top !== window; } catch (e) { IS_SUBFRAME = true; }
+  if (IS_SUBFRAME) {
+    window.addEventListener('message', function (ev) {
+      if (ev.source !== window) return;
+      var d = ev.data;
+      if (!d || d.__jc !== true || d.v !== 1 || (d.type !== 'CAPTURE' && d.type !== 'CAPTURE_HTML')) return;
+      var p = d.payload;
+      if (!p || typeof p.text !== 'string') return;
+      try {
+        window.top.postMessage({
+          __jc: true, v: 1, __jcForward: true,
+          type: d.type, payload: p, frameUrl: location.href
+        }, '*');
+      } catch (e) {}
+    });
+    return;
+  }
+
   var MAX_ENTRIES = 300;
   var MAX_TEXT = 12 * 1024 * 1024;
   var MAX_TOTAL = 120 * 1024 * 1024;
@@ -91,7 +114,8 @@
           html: item.html || null,
           kind: item.kind || 'json',
           tables: Array.isArray(item.tables) ? item.tables : [],
-          request: item.request || null
+          request: item.request || null,
+          frame: String(item.frame || '')
         };
         if (!e.tables.length) return;
         entries.push(e);
@@ -218,7 +242,8 @@
       html: analysis.html || null,
       kind: analysis.kind || 'json',
       tables: FLAT.slimTables(tables),
-      request: p.request || null
+      request: p.request || null,
+      frame: String(p.frame || '')
     };
 
     if (dedupe) {
@@ -259,14 +284,18 @@
   }
 
   window.addEventListener('message', function (ev) {
-    if (ev.source !== window) return;
     var d = ev.data;
-    if (!d || d.__jc !== true || d.v !== 1 || (d.type !== 'CAPTURE' && d.type !== 'CAPTURE_HTML')) return;
+    if (!d || d.__jc !== true || d.v !== 1) return;
+    var fromChild = ev.source !== window;
+    /* 子 frame 转发过来的消息必须带 __jcForward 标记；同窗口消息只接受主世界钩子的 CAPTURE */
+    if (fromChild && !d.__jcForward) return;
+    if (d.type !== 'CAPTURE' && d.type !== 'CAPTURE_HTML') return;
     if (paused) return;
     var p = d.payload;
     if (!p || typeof p.text !== 'string') return;
     if (p.text.length > MAX_TEXT) { dropped++; scheduleBadge(); return; }
     p.kind = d.type === 'CAPTURE_HTML' ? 'html' : 'json';
+    if (fromChild) p.frame = String(d.frameUrl || '');
     pending.push(p);
     if (!processing) { processing = true; setTimeout(processQueue, 0); }
   });
@@ -275,7 +304,8 @@
     return {
       id: e.id, url: e.url, method: e.method, status: e.status,
       contentType: e.contentType, size: e.size, transport: e.transport,
-      time: e.time, tables: FLAT.slimTables(e.tables), hasRequest: !!e.request, kind: e.kind || 'json'
+      time: e.time, tables: FLAT.slimTables(e.tables), hasRequest: !!e.request, kind: e.kind || 'json',
+      frame: e.frame || ''
     };
   }
 

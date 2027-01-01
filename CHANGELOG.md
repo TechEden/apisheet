@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.7.2
+- **支持 iframe 内接口捕获**：业务页面嵌在同源 / 跨域 iframe 中（如门户 + 业务框架）时，iframe 里发出的 fetch / XHR 响应现在会转发到顶层 frame 统一解析、去重和展示，侧边面板无需切换即可看到；详情副标题标注 `iframe: 主机/路径`，悬停可看完整 frame 地址。
+- 实现方式：`manifest.json` 两个 content script 改为 `all_frames: true`、`match_about_blank: true`；子 frame 的 `content.js` 不单独维护列表、不响应面板消息，只把主世界钩到的原始响应 `postMessage` 给顶层；顶层负责解析、去重、持久化与所有面板消息。
+- 子 frame 条目同样支持刷新不丢持久化（记录 `frame` 字段）、字段/数据表记忆、批量导出与点选定位。
+- 新增 `test/e2e-iframe.mjs`（4 项，含跨域 iframe）与 `test/test-frame.html`。
+
 ## 1.7.1
 - **修复部分渲染（partial render）混合响应无法提取结构化内容**：`<__part_xxx> …html… </__part_xxx>` 后拼接 `{"context":…,"data":…}` 的接口（如 `web-cust/?service=ajax`），现在会自动拆分分析：
   - HTML 中有数据表时，解析 `<table>`；尾部 JSON 的 `context` / `COUNT` 等协议字段不再产生噪音候选表。

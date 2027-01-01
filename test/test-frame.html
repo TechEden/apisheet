@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>ApiSheet · iframe 业务页</title>
+</head>
+<body>
+  <h1>iframe 业务页</h1>
+  <div id="log"></div>
+  <script>
+    var log = function (s) {
+      var div = document.createElement('div');
+      div.textContent = s;
+      document.getElementById('log').appendChild(div);
+    };
+    fetch('/api/map-data.json').then(function (r) { return r.json(); }).then(function (d) { log('map-data ' + Object.keys(d.data).length); });
+    fetch('/api/hybrid-detail.html').then(function (r) { return r.text(); }).then(function (t) { log('hybrid-detail ' + t.length); });
+  </script>
+</body>
+</html>
