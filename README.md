@@ -12,8 +12,6 @@
 ![Chrome 114+](https://img.shields.io/badge/Chrome-114%2B-1c7c55)
 [![Stars](https://img.shields.io/github/stars/TechEden/apisheet?color=1c7c55&label=Stars)](https://github.com/TechEden/apisheet/stargazers)
 
-<img src="docs/screenshot-popup.png" alt="ApiSheet 界面预览" width="100%" />
-
 </div>
 
 ## ✨ 30 秒了解
