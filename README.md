@@ -107,6 +107,10 @@
 
 从 GitHub Releases（或仓库页面「Code → Download ZIP」）下载后解压，再按方式 A 加载解压出的目录即可。
 
+### 方式 C：CRX 安装包（Chrome / Edge）
+
+GitHub Release 附件同时提供打包好的 `apisheet-<版本>.crx`：打开 `chrome://extensions`（Edge 为 `edge://extensions`）开启「开发者模式」，把 `.crx` 拖进页面确认安装即可。若浏览器提示「程序包无效 / 无法从该网站添加应用」，请改用方式 B 的 zip 解压加载（Chrome 对非商店 crx 有安装限制）。
+
 ## 使用步骤
 
 1. 打开目标网页，**刷新页面**或触发一次会加载数据的操作。
