@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ApiSheet 演示页（接口捕获测试）</title>
+<style>
+  :root { --blue:#1677ff; --ink:#1b2430; --muted:#55637a; --line:#e2e8f1; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#f3f6fb; color:var(--ink); font:15px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 18px 56px; }
+  header { background:linear-gradient(135deg,#1677ff,#0a4fc4); color:#fff; border-radius:16px; padding:24px 26px; }
+  header h1 { margin:0 0 6px; font-size:24px; }
+  header p { margin:0; opacity:.93; font-size:14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:20px 22px; margin-top:16px; }
+  h2 { font-size:17px; margin:0 0 8px; }
+  p { color:var(--muted); margin:0 0 8px; }
+  ol { color:var(--muted); margin:6px 0 14px; padding-left:20px; }
+  li { margin-bottom:4px; }
+  .btns { display:flex; flex-wrap:wrap; gap:10px; margin:6px 0 4px; }
+  button { border:1px solid #cfe0ff; background:#eef4ff; color:#0f5fd6; font-weight:600; font-size:14px; padding:9px 16px; border-radius:10px; cursor:pointer; font-family:inherit; }
+  button:hover { background:#e2edff; }
+  button.primary { background:var(--blue); border-color:var(--blue); color:#fff; }
+  button.primary:hover { background:#0f66e6; }
+  .status { font-size:13px; color:var(--muted); margin-top:10px; }
+  .tbl-wrap { margin-top:12px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; min-width:720px; }
+  th, td { padding:7px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { background:#f6f9fe; color:#31425a; font-weight:600; position:sticky; top:0; }
+  tr:last-child td { border-bottom:0; }
+  code { background:#f1f4f9; border:1px solid #e1e7f0; border-radius:5px; padding:1px 6px; font-size:13px; }
+  footer { text-align:center; color:#8b97a8; font-size:13px; margin-top:20px; }
+  a { color:#0f5fd6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>ApiSheet 演示页</h1>
+    <p>用来验证扩展是否正常工作：页面上的按钮会主动请求同目录下的 JSON 文件，ApiSheet 应能捕获这些请求并转成表格。</p>
+  </header>
+
+  <div class="card">
+    <h2>怎么测（约 1 分钟）</h2>
+    <ol>
+      <li>保持本页打开，点击浏览器工具栏的 <strong>ApiSheet</strong> 图标，右侧打开面板（默认跟随当前标签页）。</li>
+      <li>点击下方 <strong>查询订单</strong> 按钮，页面发出一次 <code>GET demo-orders.json</code> 请求。</li>
+      <li>面板左侧应出现 <code>/demo-orders.json</code> 分组；点开「最新」，右侧自动识别出一张 12 行 × 13 列的表（含 <code>customer.name</code> 等嵌套列）。</li>
+      <li>点击底部 <strong>导出 Excel（.xlsx）</strong> 或 <strong>导出 CSV</strong>，应下载到本地。</li>
+      <li>再点 <strong>按条件查询（带 query 参数）</strong>，左侧同一分组会显示 <code>1 次 → 2 次</code>；选中该条目点 <strong>改参数重发</strong>，可看到 <code>page</code> / <code>size</code> 参数，把 <code>size</code> 改成 20 后「重新发送」，预览里 <code>size=20</code> 会生效。</li>
+    </ol>
+    <div class="btns">
+      <button id="btnAll" class="primary" type="button">查询订单</button>
+      <button id="btnPaged" type="button">按条件查询（带 query 参数）</button>
+    </div>
+    <div class="status" id="status">等待操作…</div>
+    <div class="tbl-wrap" id="tblWrap" hidden>
+      <table id="tbl"><thead></thead><tbody></tbody></table>
+    </div>
+  </div>
+
+  <footer>ApiSheet 演示页 · 数据为虚构样例，仅用于功能验证 · <a href="https://github.com/TechEden/apisheet" target="_blank" rel="noopener">github.com/TechEden/apisheet</a></footer>
+</div>
+<script>
+(function () {
+  var statusEl = document.getElementById('status');
+  var wrap = document.getElementById('tblWrap');
+  var thead = document.querySelector('#tbl thead');
+  var tbody = document.querySelector('#tbl tbody');
+
+  function flatten(obj, prefix, out) {
+    out = out || {};
+    Object.keys(obj || {}).forEach(function (k) {
+      var v = obj[k];
+      var key = prefix ? prefix + '.' + k : k;
+      if (v && typeof v === 'object' && !Array.isArray(v)) flatten(v, key, out);
+      else out[key] = Array.isArray(v) ? JSON.stringify(v) : v;
+    });
+    return out;
+  }
+
+  function render(list) {
+    var rows = list.map(function (r) { return flatten(r); });
+    var cols = Object.keys(rows[0] || {});
+    thead.innerHTML = '<tr>' + cols.map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr>';
+    tbody.innerHTML = rows.map(function (r) {
+      return '<tr>' + cols.map(function (c) { return '<td>' + String(r[c] == null ? '' : r[c]) + '</td>'; }).join('') + '</tr>';
+    }).join('');
+    wrap.hidden = false;
+  }
+
+  function load(url, label) {
+    statusEl.textContent = '正在请求 ' + url + ' …';
+    fetch(url, { headers: { 'X-Demo': 'apisheet' } })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var list = Array.isArray(data) ? data : [data];
+        render(list);
+        statusEl.textContent = label + '：请求成功，返回 ' + list.length + ' 条记录（URL：' + url + '）';
+      })
+      .catch(function (err) {
+        statusEl.textContent = '请求失败：' + err.message;
+      });
+  }
+
+  document.getElementById('btnAll').addEventListener('click', function () {
+    load('demo-orders.json?page=1&size=12', '查询订单');
+  });
+  document.getElementById('btnPaged').addEventListener('click', function () {
+    load('demo-orders.json?page=2&size=5&level=黄金', '按条件查询');
+  });
+})();
+</script>
+</body>
+</html>
