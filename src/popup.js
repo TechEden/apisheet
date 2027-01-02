@@ -1411,6 +1411,7 @@
       line2.appendChild(tagChip);
     });
     if (sm.tags.length > 2) line2.appendChild(el('span', 'entry-host', '+' + (sm.tags.length - 2)));
+    if (sm.cat || sm.tags.length) line2.classList.add('has-meta');
     line2.appendChild(el('span', 'sep', '·'));
     line2.appendChild(el('span', '', best ? best.rows + ' 行' : '—'));
     line2.appendChild(el('span', 'sep', '·'));
