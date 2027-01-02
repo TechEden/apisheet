@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "ApiSheet",
+    "description": "扩展名称（显示在浏览器工具栏与商店）"
+  },
+  "extDesc": {
+    "message": "自动捕获网页接口 JSON / HTML 表格，勾选字段导出美化 Excel / CSV；支持改参数重发、从表格批量查询、按结果搜接口、JSON 下钻展开。",
+    "description": "扩展简短说明（显示在浏览器扩展管理与商店摘要）"
+  }
+}

@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "ApiSheet",
+  "name": "__MSG_extName__",
+  "default_locale": "zh_CN",
   "version": "1.16.0",
-  "description": "自动捕获网页接口 JSON / HTML 表格，勾选字段导出美化 Excel / CSV；支持改参数重发、从表格批量查询、按结果搜接口、JSON 下钻展开。",
+  "description": "__MSG_extDesc__",
   "minimum_chrome_version": "114",
   "icons": {
     "16": "src/icons/icon16.png",
