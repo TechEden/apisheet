@@ -195,6 +195,22 @@
             <div id="replayDiff" class="replay-diff" aria-live="polite"></div>
           </div>
 
+          <div class="replay-import-bar">
+            <button id="replayImportBtn" class="btn ghost xs" type="button" title="从 Excel / WPS 复制一块区域粘贴，或选择 .xlsx / .csv 文件：表格每一行 = 一组查询条件，逐行发送后合并成一张表；只贴一列值 = 单参数批量查询">从表格导入</button>
+            <span class="muted">粘贴 Excel 区域 / xlsx / CSV：每行一组条件，逐行查询并合并</span>
+          </div>
+
+          <div id="replayTableCard" class="replay-table-card" hidden>
+            <div class="rtc-head">
+              <span class="rtc-title">已导入表格</span>
+              <span id="replayTableInfo" class="muted"></span>
+              <span class="flex-spacer"></span>
+              <button id="replayTableReimportBtn" class="btn ghost xs" type="button" title="重新粘贴或选择文件">重新导入</button>
+              <button id="replayTableClearBtn" class="btn ghost xs" type="button" title="清除导入的表格，改回手动填参数">改回手填</button>
+            </div>
+            <div id="replayTableMap" class="rtc-map"></div>
+          </div>
+
           <div class="replay-sec" id="replayParamSec">
             <div class="replay-sec-title"><span>改哪个参数</span><span id="replayParamCount" class="replay-sec-hint"></span></div>
             <div class="replay-field">
@@ -308,6 +324,50 @@
     </div>
   </div>
 
+  <div id="importOverlay" class="drill-overlay" hidden>
+    <div id="importModal" class="drill-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+      <div class="drill-head">
+        <div class="drill-head-text">
+          <div id="importTitle" class="drill-title">从表格批量导入查询条件</div>
+          <div class="drill-crumb">表格每一行 = 一组请求参数：把列对应到参数，逐行发送并合并成一张表；只贴一列值 = 单参数批量查询</div>
+        </div>
+        <div class="drill-actions">
+          <button id="importCloseBtn" class="btn ghost xs" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="import-body">
+        <div class="import-src">
+          <div class="import-sec-title">
+            <span>① 粘贴表格 / 一列值</span>
+            <span class="flex-spacer"></span>
+            <button id="importFileBtn" class="btn ghost xs" type="button" title="读取本地 .xlsx / .csv / .tsv 文件（xlsx 在本机解析，不上传）">选择 .xlsx / .csv 文件</button>
+            <input id="importFileInput" type="file" accept=".xlsx,.csv,.tsv,.txt" hidden>
+          </div>
+          <textarea id="importPaste" class="import-paste" rows="4" spellcheck="false" autocomplete="off" placeholder="从 Excel / WPS 复制整块区域（第一行表头）直接粘贴到这里&#10;例：&#10;svc        region    limitCount&#10;SVC-1001   华北      2&#10;SVC-2002   华东      5&#10;只贴一列值（每行一个）= 单参数批量查询，自动对应到当前选中的参数"></textarea>
+          <div class="import-meta-row">
+            <span id="importFileInfo" class="muted"></span>
+            <select id="importSheet" class="replay-select" hidden title="选择工作表"></select>
+            <span class="flex-spacer"></span>
+            <label class="empty-col-check" title="勾选后第一行当表头（用来和参数名自动对应）；不勾选则每一行都是数据"><input type="checkbox" id="importHeader" checked> <span>第一行是表头</span></label>
+          </div>
+        </div>
+        <div class="import-preview-wrap">
+          <div class="import-sec-title"><span>② 检查表格</span><span id="importPreviewInfo" class="replay-sec-hint"></span></div>
+          <div class="import-preview-scroll"><table id="importPreview" class="import-preview"></table></div>
+        </div>
+        <div class="import-map">
+          <div class="import-sec-title"><span>③ 把参数对应到表格列</span><span id="importMapHint" class="replay-sec-hint"></span></div>
+          <div id="importMapList" class="import-map-list"></div>
+        </div>
+      </div>
+      <div class="import-foot">
+        <span id="importFootInfo" class="muted grow"></span>
+        <button id="importCancelBtn" class="btn ghost xs" type="button">取消</button>
+        <button id="importApplyBtn" class="btn primary xs" type="button" disabled>应用映射，回到重发面板</button>
+      </div>
+    </div>
+  </div>
+
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -316,6 +376,7 @@
   <script src="sanitize.js"></script>
   <script src="har.js"></script>
   <script src="xlsx.js"></script>
+  <script src="sheet-import.js"></script>
   <script src="python.js"></script>
   <script src="popup.js"></script>
 </body>

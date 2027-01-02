@@ -13,6 +13,8 @@ const FLAT = require(resolve(here, '../src/flatten.js'));
 const SAN = require(resolve(here, '../src/sanitize.js'));
 const PY = require(resolve(here, '../src/python.js'));
 const HAR = require(resolve(here, '../src/har.js'));
+const IMP = require(resolve(here, '../src/sheet-import.js'));
+const XLSX = require(resolve(here, '../src/xlsx.js'));
 
 let failed = 0;
 function check(name, cond, detail = '') {
@@ -137,6 +139,76 @@ const faBig = FLAT.flattenAllRows([{ n: '1234567890123456789' }]);
 check('全部展开：大整数字符串保真', faBig.rows[0][0] === '1234567890123456789', String(faBig.rows[0][0]));
 const faCap = FLAT.flattenAllRows([{ id: 1, list: [{ a: 1 }, { a: 2 }, { a: 3 }] }, { id: 2, list: [{ a: 4 }] }], { maxRows: 2 });
 check('全部展开：超过行上限时截断并标记 truncated', faCap.rows.length === 2 && faCap.truncated === true && faCap.sourceRows === 2, JSON.stringify({ rows: faCap.rows.length, truncated: faCap.truncated }));
+
+/* 6.2 从表格批量导入（粘贴 / CSV / XLSX 解析，1.16.0） */
+const tsv = IMP.parseDelimited('svc\tregion\tlimitCount\r\nSVC-2002\t华东\t2\r\n\r\nSVC-3003\t"华,南"\t3\n');
+check('粘贴 TSV：自动识别制表符、去掉空行、支持带引号与逗号的单元格',
+  tsv.delimiter === '\t' && tsv.rows.length === 3 && tsv.rows[0].join(',') === 'svc,region,limitCount' &&
+  tsv.rows[1].join(',') === 'SVC-2002,华东,2' && tsv.rows[2][1] === '华,南', JSON.stringify(tsv));
+const csv = IMP.parseDelimited('\ufeffname,note\n"张,三","第一行\n第二行"\n"a""b",c\n');
+check('粘贴 CSV：自动识别逗号、支持引号内逗号 / 换行 / 双引号转义、去 BOM',
+  csv.delimiter === ',' && csv.rows.length === 3 && csv.rows[1][0] === '张,三' &&
+  csv.rows[1][1] === '第一行\n第二行' && csv.rows[2][0] === 'a"b', JSON.stringify(csv.rows));
+const semi = IMP.parseDelimited('a;b;c\n1;2;3');
+check('分号分隔也能识别', semi.delimiter === ';' && semi.rows[1].join('|') === '1|2|3');
+const oneCol = IMP.parseDelimited('SVC-1001\nSVC-2002\nSVC-3003\n');
+check('只贴一列值：单列解析、保持顺序', oneCol.rows.length === 3 && oneCol.rows.every((r) => r.length === 1) && oneCol.rows[2][0] === 'SVC-3003');
+const tbl = IMP.tableFromRows([['svc', '', 'svc', 'svc'], ['A', '1', 'x', 'y'], ['B', '2']], true);
+check('tableFromRows：空表头补列名、重名表头加 _2 / _3、短行补空单元格',
+  tbl.headers.join(',') === 'svc,B,svc_2,svc_3' && tbl.rows.length === 2 &&
+  tbl.rows[1].join('|') === 'B|2||', JSON.stringify(tbl));
+const tblNoHead = IMP.tableFromRows([['SVC-1', '华北'], ['SVC-2', '华东']], false);
+check('tableFromRows：不把第一行当表头时表头为列 A / 列 B，所有行都是数据',
+  tblNoHead.headers.join(',') === 'A,B' && tblNoHead.rows.length === 2 && tblNoHead.rows[0][0] === 'SVC-1');
+check('decodeText：GBK 编码的中文 CSV 自动识别，UTF-8 正常解码',
+  IMP.decodeText(Uint8Array.from([0xd6, 0xd0, 0xce, 0xc4])) === '中文' &&
+  IMP.decodeText(new TextEncoder().encode('中文abc')) === '中文abc');
+check('colName / colIndex 互转（A / Z / AA / AB）',
+  IMP.colName(0) === 'A' && IMP.colName(25) === 'Z' && IMP.colName(26) === 'AA' && IMP.colName(27) === 'AB' &&
+  IMP.colIndex('A') === 0 && IMP.colIndex('AA') === 26 && IMP.colIndex('AB') === 27);
+
+const sheetXml = '<sheetData>' +
+  '<row r="1"><c r="A1" t="inlineStr"><is><t>svc</t></is></c><c r="B1" t="s"><v>0</v></c><c r="D1" t="inlineStr"><is><t>date</t></is></c></row>' +
+  '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="C2" t="b"><v>1</v></c><c r="D2" s="1"><v>45292</v></c></row>' +
+  '<row r="3"><c r="B3"><v>1234567890123456</v></c><c r="C3" t="inlineStr"><is><t>a &amp; b</t></is></c><c r="D3" s="2"><v>45292.5</v></c></row>' +
+  '<row r="4"></row>' +
+  '</sheetData>';
+const styles = IMP._internal.parseStyles('<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts>' +
+  '<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/></cellXfs></styleSheet>');
+const shared = IMP._internal.parseSharedStrings('<sst><si><t>区域</t></si><si><r><t>SVC-</t></r><r><t>2002</t></r></si></sst>');
+const sheet = IMP._internal.parseSheet(sheetXml, shared, styles, false);
+check('worksheet 解析：共享字符串（含富文本分段）/ 内联字符串 / 布尔 / 空单元格占位 / XML 实体 / 去掉空行',
+  sheet.length === 3 && sheet[0].join('|') === 'svc|区域||date' &&
+  sheet[1].join('|') === 'SVC-2002||TRUE|2024-01-01' && sheet[2].join('|') === '|1234567890123456|a & b|2024-01-01 12:00:00',
+  JSON.stringify(sheet));
+check('样式解析：内置日期格式（14）与自定义格式（yyyy-mm-dd）识别为日期，普通格式不误判',
+  IMP._internal.isDateFormatCode('yyyy-mm-dd') && IMP._internal.isDateFormatCode('yyyy"年"m"月"d"日"') &&
+  !IMP._internal.isDateFormatCode('0.00') && !IMP._internal.isDateFormatCode('General') &&
+  IMP._internal.serialToText(45292, false) === '2024-01-01' && IMP._internal.serialToText(45292.5, false) === '2024-01-01 12:00:00' &&
+  styles.xfs.join(',') === '0,14,164' && styles.custom[164] === 'yyyy-mm-dd');
+
+/* XLSX 往返：内置写出器生成（deflate 压缩 与 store 不压缩两种），再解析回来 */
+const sheetsIn = [
+  { name: '查询条件', columns: ['svc', 'region', 'limitCount', 'flag'], rows: [['SVC-2002', '华东', 2, true], ['SVC-3003', '华南', 10.5, false], ['00123', '', 0, null]] },
+  { name: '第二张', columns: ['a'], rows: [['x']] }
+];
+const xlsxBytes = await XLSX.buildWorkbookAsync(sheetsIn);
+const parsedX = await IMP.parseXlsx(xlsxBytes);
+check('XLSX 解析（deflate 压缩）：读取多个工作表、中文表头与内容、数值 / 布尔 / 空值、丢掉尾部空单元格',
+  parsedX.sheets.length === 2 && parsedX.sheets[0].name === '查询条件' && parsedX.sheets[1].name === '第二张' &&
+  parsedX.sheets[0].rows.length === 4 &&
+  parsedX.sheets[0].rows[0].join('|') === 'svc|region|limitCount|flag' &&
+  parsedX.sheets[0].rows[1].join('|') === 'SVC-2002|华东|2|TRUE' &&
+  parsedX.sheets[0].rows[2].join('|') === 'SVC-3003|华南|10.5|FALSE' &&
+  parsedX.sheets[0].rows[3].join('|') === '00123||0' && parsedX.sheets[1].rows[1][0] === 'x',
+  JSON.stringify(parsedX).slice(0, 420));
+const parsedStore = await IMP.parseXlsx(XLSX.buildWorkbook(sheetsIn));
+check('XLSX 解析（store 不压缩）：结果一致，超过 15 位的整数保持原始数字串',
+  parsedStore.sheets[0].rows.length === 4 && parsedStore.sheets[0].rows[1][2] === '2' &&
+  (await IMP.parseXlsx(XLSX.buildWorkbook([{ name: 'S', columns: ['n'], rows: [[1234567890123456]] }]))).sheets[0].rows[1][0] === '1234567890123456');
+let badXlsx = '';
+try { await IMP.parseXlsx(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])); } catch (e) { badXlsx = e.message; }
+check('非 xlsx 文件给出明确错误', badXlsx.includes('不是有效的 xlsx'), badXlsx);
 
 /* 7. 分页参数识别（popup 内逻辑的纯函数等价验证由 e2e 覆盖） */
 console.log(failed ? '\n有 ' + failed + ' 项失败' : '\n全部通过');

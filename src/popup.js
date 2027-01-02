@@ -10,12 +10,14 @@
   var PY = window.JCPython;
   var SAN = window.JCSanitize;
   var HAR = window.JCHar;
+  var IMP = window.JCSheetImport;
   var XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   var KNOWN_METHODS = { GET: 1, POST: 1, PUT: 1, DELETE: 1, PATCH: 1 };
   var PREVIEW_ROWS = 60;
   var DRILL_ROWS = 200;
   var PREFS_KEY = 'jc:prefs:v1';
   var MAX_PROFILES = 200;
+  var MAX_IMPORT_ROWS = 300; // 从表格批量导入时单次最多发送的行数
 
   function $(id) {
     return document.getElementById(id);
@@ -41,6 +43,8 @@
     replayParams: [], // 当前请求的全部可改参数
     replayParamList: [], // 下拉里展示顺序（页码/偏移 → 每页数量 → 非空 → 空）
     replayExtraRows: [], // 附加参数行：[{ paramId, text }]（「再改一个参数」）
+    replayTable: null, // 从表格批量导入的按行查询：{ maps:[{param,col,header}], pairs:[{assigns}], total, dup, truncated, fileName }
+    importState: null, // 导入弹窗状态：{ sheets:[{name,rows}], sheetIdx, hasHeader, mapping:{paramId:col}, table, fileName, fromPaste }
     replayAbort: null,
     replayRunning: false,
     replaySeq: 0,
@@ -919,7 +923,7 @@
     line2.appendChild(host);
     var parts = [];
     if (best) parts.push({ text: best.cols + ' 列' });
-    if (e.replayPages) parts.push({ text: e.replayBatch ? '批量 ' + e.replayPages + ' 值' : '合并 ' + e.replayPages + ' 页' });
+    if (e.replayPages) parts.push({ text: e.replayTableRows ? '表格批量 ' + e.replayTableRows + ' 行' : (e.replayBatch ? '批量 ' + e.replayPages + ' 值' : '合并 ' + e.replayPages + ' 页') });
     if (e.harImported) parts.push({ text: 'HAR' });
     if (e.status && e.status >= 400) parts.push({ text: 'HTTP ' + e.status, err: true });
     parts.push({ text: fmtSize(e.size) });
@@ -2907,6 +2911,423 @@
     renderExtraRows();
   }
 
+  /* ---------------- 从表格批量导入（粘贴 / CSV / XLSX，每行 = 一组查询条件） ---------------- */
+  function importParams() {
+    return state.replayParamList || [];
+  }
+
+  function tableFromRowsSafe(rows, hasHeader) {
+    try {
+      if (IMP && typeof IMP.tableFromRows === 'function') return IMP.tableFromRows(rows, hasHeader);
+    } catch (e) {}
+    return { headers: [], rows: [] };
+  }
+
+  function importSheet() {
+    var st = state.importState;
+    if (!st || !st.sheets || !st.sheets.length) return null;
+    return st.sheets[st.sheetIdx] || st.sheets[0];
+  }
+
+  /* 单列且第一格不是参数名 → 当成纯值列表（所有行都是数据）；否则默认第一行是表头 */
+  function guessImportHeader(rows) {
+    var first = (rows && rows[0]) || [];
+    if (first.length <= 1) {
+      var cell = String(first[0] == null ? '' : first[0]).trim().toLowerCase();
+      if (!cell) return true;
+      var params = importParams();
+      for (var i = 0; i < params.length; i++) {
+        if (String(params[i].key).toLowerCase() === cell) return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function refreshImportTable(remap) {
+    var st = state.importState;
+    if (!st) return;
+    var sh = importSheet();
+    st.table = sh ? tableFromRowsSafe(sh.rows, st.hasHeader) : { headers: [], rows: [] };
+    if (remap) autoImportMapping();
+    renderImportMeta();
+    renderImportPreview();
+    renderImportMapping();
+    updateImportFooter();
+  }
+
+  function beginImportSheets(sheets, name) {
+    var st = state.importState;
+    if (!st) return;
+    var idx = 0;
+    for (var i = 0; i < sheets.length; i++) {
+      if (sheets[i].rows && sheets[i].rows.length) { idx = i; break; }
+    }
+    st.sheets = sheets;
+    st.sheetIdx = idx;
+    st.fileName = name || '';
+    st.fromPaste = false;
+    st.mapping = {};
+    st.hasHeader = guessImportHeader((sheets[idx] || {}).rows);
+    $('importHeader').checked = !!st.hasHeader;
+    refreshImportTable(true);
+  }
+
+  function autoImportMapping() {
+    var st = state.importState;
+    if (!st) return;
+    var tbl = st.table || { headers: [], rows: [] };
+    var params = importParams();
+    var map = {};
+    var usedCols = {};
+    /* 1) 表头名 = 参数名（忽略大小写和前后空格）自动对应 */
+    params.forEach(function (p) {
+      var key = String(p.key).toLowerCase();
+      for (var c = 0; c < tbl.headers.length; c++) {
+        if (usedCols[c]) continue;
+        if (String(tbl.headers[c]).trim().toLowerCase() === key) { map[paramIdOf(p)] = c; usedCols[c] = true; break; }
+      }
+    });
+    /* 2) 只有一列：对应到面板当前选中的参数（没选就第一个参数） */
+    if (tbl.headers.length === 1 && !Object.keys(map).length) {
+      var prim = selectedReplayParam() || params[0];
+      if (prim) map[paramIdOf(prim)] = 0;
+    }
+    st.mapping = map;
+  }
+
+  /* 把导入弹窗当前的表格式映射算成可发送的计划（按行配对 + 去重 + 空行跳过 + 上限截断） */
+  function importPlan() {
+    var st = state.importState;
+    if (!st || !st.table || !st.table.headers.length) return { ok: false, reason: '先粘贴表格或选择文件' };
+    var tbl = st.table;
+    var params = importParams();
+    if (!params.length) return { ok: false, reason: '该请求没有可修改的参数' };
+    var maps = [];
+    params.forEach(function (p) {
+      var col = st.mapping ? st.mapping[paramIdOf(p)] : undefined;
+      if (col == null || col < 0 || col >= tbl.headers.length) return;
+      maps.push({ param: p, col: Number(col), header: tbl.headers[col] });
+    });
+    if (!maps.length) return { ok: false, reason: '请至少给一个参数选择表格列' };
+    var total = tbl.rows.length;
+    if (!total) return { ok: false, reason: '表格里没有数据行' };
+    var rows = tbl.rows.slice(0, MAX_IMPORT_ROWS);
+    var seen = Object.create(null);
+    var pairs = [];
+    var dup = 0;
+    var emptyRows = 0;
+    rows.forEach(function (r) {
+      var vals = maps.map(function (m) { return r[m.col] == null ? '' : String(r[m.col]); });
+      if (vals.every(function (v) { return v === ''; })) { emptyRows++; return; }
+      var sig = vals.join('\u0001');
+      if (seen[sig]) { dup++; return; }
+      seen[sig] = true;
+      pairs.push({
+        assigns: maps.map(function (m, i) { return { param: m.param, val: vals[i] }; })
+      });
+    });
+    return {
+      ok: pairs.length > 0,
+      reason: pairs.length ? '' : '没有有效的条件行',
+      maps: maps, pairs: pairs, dup: dup, emptyRows: emptyRows,
+      total: total, truncated: total > MAX_IMPORT_ROWS
+    };
+  }
+
+  function renderImportMeta() {
+    var st = state.importState;
+    if (!st) return;
+    var sel = $('importSheet');
+    if (sel) {
+      if (st.sheets && st.sheets.length > 1) {
+        sel.hidden = false;
+        sel.textContent = '';
+        st.sheets.forEach(function (s, i) {
+          var o = el('option', '', (s.name || ('Sheet' + (i + 1))) + '（' + ((s.rows && s.rows.length) || 0) + ' 行）');
+          o.value = String(i);
+          sel.appendChild(o);
+        });
+        sel.value = String(st.sheetIdx || 0);
+      } else {
+        sel.hidden = true;
+        sel.textContent = '';
+      }
+    }
+    var info = $('importFileInfo');
+    if (info) {
+      info.textContent = st.fromPaste ? '来源：粘贴内容' : (st.fileName ? '来源：' + st.fileName : '');
+    }
+    if ($('importHeader')) $('importHeader').checked = !!st.hasHeader;
+  }
+
+  function renderImportPreview() {
+    var st = state.importState;
+    var table = $('importPreview');
+    if (!st || !table) return;
+    var tbl = st.table || { headers: [], rows: [] };
+    var params = importParams();
+    var colUse = {};
+    params.forEach(function (p) {
+      var c = st.mapping ? st.mapping[paramIdOf(p)] : undefined;
+      if (c != null && c >= 0) (colUse[c] = colUse[c] || []).push(p.key);
+    });
+    table.textContent = '';
+    var thead = el('thead');
+    var htr = el('tr');
+    htr.appendChild(el('th', 'imp-idx', '#'));
+    tbl.headers.forEach(function (h, c) {
+      var th = el('th', '');
+      var col = el('span', 'imp-col-letter', IMP.colName(c));
+      th.appendChild(col);
+      th.appendChild(document.createTextNode(h));
+      if (colUse[c]) {
+        var use = el('span', 'imp-used', '→ ' + colUse[c].join(' / '));
+        th.appendChild(use);
+        th.classList.add('is-used');
+      }
+      th.title = '第 ' + IMP.colName(c) + ' 列：' + h;
+      htr.appendChild(th);
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    if (tbl.headers.length) {
+      var tbody = el('tbody');
+      tbl.rows.slice(0, 6).forEach(function (r, i) {
+        var tr = el('tr');
+        tr.appendChild(el('td', 'imp-idx', String(i + 1)));
+        for (var c = 0; c < tbl.headers.length; c++) {
+          var v = r[c] == null ? '' : String(r[c]);
+          var td = el('td', '', v === '' ? '（空）' : shortValue(v, 22));
+          if (v === '') td.classList.add('imp-empty-cell');
+          td.title = v;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+    }
+    var pvInfo = $('importPreviewInfo');
+    if (pvInfo) {
+      if (!tbl.headers.length) {
+        pvInfo.textContent = '还没有数据：在上面粘贴表格（含表头）或选择 .xlsx / .csv 文件';
+      } else {
+        var txt = '共 ' + tbl.headers.length + ' 列 × ' + tbl.rows.length + ' 行数据' + (tbl.rows.length > 6 ? '（预览前 6 行）' : '');
+        if (tbl.rows.length > MAX_IMPORT_ROWS) txt += ' · 超过上限 ' + MAX_IMPORT_ROWS + ' 行，只发送前 ' + MAX_IMPORT_ROWS + ' 行';
+        pvInfo.textContent = txt;
+      }
+    }
+  }
+
+  function renderImportMapping() {
+    var st = state.importState;
+    var box = $('importMapList');
+    if (!st || !box) return;
+    box.textContent = '';
+    var params = importParams();
+    var tbl = st.table || { headers: [], rows: [] };
+    var hint = $('importMapHint');
+    if (!params.length) {
+      box.appendChild(el('div', 'imp-empty', '该请求没有可修改的参数，无法按表格改参数'));
+      if (hint) hint.textContent = '';
+      return;
+    }
+    if (!tbl.headers.length) {
+      box.appendChild(el('div', 'imp-empty', '粘贴表格或选择文件后，这里会列出「参数 ← 表格列」的对应关系，可直接逐个改'));
+      if (hint) hint.textContent = '';
+      return;
+    }
+    params.forEach(function (p) {
+      var id = paramIdOf(p);
+      var row = el('div', 'import-map-row');
+      var left = el('span', 'imp-param');
+      left.appendChild(el('span', 'imp-where', whereLabel(p.where)));
+      left.appendChild(el('code', 'imp-key', p.key));
+      left.appendChild(el('span', 'imp-orig', '原值 ' + (p.value === '' ? '（空）' : shortValue(p.value, 14))));
+      row.appendChild(left);
+      var sel = el('select', 'replay-select imp-col');
+      sel.title = '选择表格里哪一列作为参数 ' + p.key + ' 的新值';
+      sel.setAttribute('data-param', id);
+      var o0 = el('option', '', '不使用');
+      o0.value = '';
+      sel.appendChild(o0);
+      tbl.headers.forEach(function (h, c) {
+        var o = el('option', '', '列 ' + IMP.colName(c) + (h && h !== IMP.colName(c) ? '：' + h : ''));
+        o.value = String(c);
+        sel.appendChild(o);
+      });
+      var cur = st.mapping ? st.mapping[id] : undefined;
+      sel.value = cur == null ? '' : String(cur);
+      sel.addEventListener('change', function () {
+        if (sel.value === '') delete st.mapping[id];
+        else st.mapping[id] = Number(sel.value);
+        renderImportPreview();
+        updateImportFooter();
+      });
+      row.appendChild(sel);
+      box.appendChild(row);
+    });
+    var used = Object.keys(st.mapping || {}).length;
+    if (hint) hint.textContent = '已对应 ' + used + ' 个参数；表头名与参数名一致的会自动对应';
+  }
+
+  function updateImportFooter() {
+    var btn = $('importApplyBtn');
+    var info = $('importFootInfo');
+    if (!btn || !info) return;
+    var st = state.importState;
+    if (!st || !st.table || !st.table.headers.length || !st.table.rows.length) {
+      btn.disabled = true;
+      info.textContent = '先粘贴表格或选择文件';
+      return;
+    }
+    var plan = importPlan();
+    if (!plan.ok) {
+      btn.disabled = true;
+      info.textContent = plan.reason || '';
+      return;
+    }
+    btn.disabled = false;
+    var parts = ['将发送 ' + plan.pairs.length + ' 行'];
+    if (plan.dup) parts.push('重复 ' + plan.dup + ' 行已合并');
+    if (plan.emptyRows) parts.push('跳过空行 ' + plan.emptyRows);
+    if (plan.truncated) parts.push('超过上限 ' + MAX_IMPORT_ROWS + ' 行，只取前 ' + MAX_IMPORT_ROWS + ' 行');
+    info.textContent = parts.join(' · ');
+  }
+
+  function openImportModal() {
+    if (!state.current || !state.current.request) {
+      toast('该记录没有捕获到请求信息');
+      return;
+    }
+    if (!state.replayParamList.length) {
+      toast('该请求没有可修改的参数，无法按表格改参数');
+      return;
+    }
+    state.importState = {
+      sheets: [], sheetIdx: 0, hasHeader: true, mapping: {}, table: null, fileName: '', fromPaste: false
+    };
+    if ($('importPaste')) $('importPaste').value = '';
+    if ($('importFileInput')) $('importFileInput').value = '';
+    if ($('importHeader')) $('importHeader').checked = true;
+    refreshImportTable(true);
+    $('importOverlay').hidden = false;
+    try { $('importPaste').focus(); } catch (e) {}
+  }
+
+  function closeImportModal() {
+    if ($('importOverlay')) $('importOverlay').hidden = true;
+  }
+
+  function applyImportTable() {
+    var st = state.importState;
+    var plan = importPlan();
+    if (!st || !plan.ok) {
+      toast(plan.reason || '还没有可用的表格数据');
+      return;
+    }
+    state.replayTable = {
+      maps: plan.maps,
+      pairs: plan.pairs,
+      dup: plan.dup,
+      emptyRows: plan.emptyRows,
+      truncated: plan.truncated,
+      total: plan.total,
+      fileName: st.fromPaste ? '粘贴的表格' : (st.fileName || '表格')
+    };
+    closeImportModal();
+    syncReplayTableUi();
+    updateReplayPreview();
+    toast('已按表格生成 ' + plan.pairs.length + ' 行查询条件，点「' + $('replayRunBtn').textContent + '」开始');
+  }
+
+  function renderReplayTableCard() {
+    var t = state.replayTable;
+    if (!t) return;
+    var info = $('replayTableInfo');
+    if (info) {
+      info.textContent = t.fileName + ' · 表格 ' + t.total + ' 行' +
+        (t.dup ? '，重复 ' + t.dup + ' 行已合并' : '') +
+        (t.truncated ? '，只取前 ' + MAX_IMPORT_ROWS + ' 行' : '') +
+        ' → 将发送 ' + t.pairs.length + ' 行';
+    }
+    var map = $('replayTableMap');
+    if (!map) return;
+    map.textContent = '';
+    t.maps.forEach(function (m) {
+      var chip = el('span', 'rtc-chip');
+      chip.appendChild(el('code', '', m.param.key));
+      chip.appendChild(document.createTextNode(' ← 列 ' + IMP.colName(m.col) + ' ' + m.header));
+      chip.title = whereLabel(m.param.where) + ' ' + m.param.key + ' 取自表格第 ' + IMP.colName(m.col) + ' 列（' + m.header + '）';
+      map.appendChild(chip);
+    });
+    map.appendChild(el('span', 'rtc-hint', '表格每一行 = 一组条件；结果合并成一张表，并带上这些参数作为来源列'));
+  }
+
+  /* 表格模式与手填模式的界面切换 */
+  function syncReplayTableUi() {
+    var t = state.replayTable;
+    var card = $('replayTableCard');
+    var sec = $('replayParamSec');
+    if (card) card.hidden = !t;
+    if (sec) sec.hidden = !!t;
+    if (!t) return;
+    renderReplayTableCard();
+    ['replayStart', 'replayStep', 'replayMax', 'replaySize'].forEach(function (id) {
+      if ($(id)) $(id).disabled = true;
+    });
+    if ($('replayHint')) {
+      $('replayHint').textContent = '已导入表格：每行一组条件，逐行发送并合并成一张表；「每次间隔」可调慢避免接口限流，失败会自动跳过。';
+    }
+    if ($('replayRangeHint')) $('replayRangeHint').textContent = '表格模式不使用翻页设置，「每次间隔」仍生效';
+  }
+
+  function clearReplayTable() {
+    if (!state.replayTable) return;
+    state.replayTable = null;
+    openReplayPanel();
+    toast('已改回手动填参数');
+  }
+
+  /* 表格模式下的「原请求 → 改后请求」预览：用第一行条件做示例 */
+  function updateReplayTablePreview(req) {
+    var t = state.replayTable;
+    var fromEl = $('replayFrom');
+    var toEl = $('replayTo');
+    var diffEl = $('replayDiff');
+    if (!fromEl || !toEl || !diffEl) return;
+    var origMethod = String(req.method || 'GET').toUpperCase();
+    var sizeCand = state.replaySize || null;
+    var sizeVal = null;
+    if (sizeCand && !$('replaySizeRow').hidden) {
+      var sv = parseInt($('replaySize').value, 10);
+      if (isFinite(sv) && sv > 0) sizeVal = sv;
+    }
+    var first = t.pairs[0] || { assigns: [] };
+    var built = buildReplayRequest(req, first.assigns, sizeCand, sizeVal);
+    fromEl.textContent = shortReqLabel(origMethod, req.url);
+    fromEl.title = origMethod + ' ' + req.url;
+    var toLabel = shortReqLabel(built.method, built.url);
+    if (built.body && built.method !== 'GET' && built.method !== 'HEAD') {
+      var bodyText = String(built.body);
+      toLabel += ' · 体 ' + (bodyText.length > 90 ? bodyText.slice(0, 89) + '…' : bodyText);
+    }
+    toEl.textContent = toLabel;
+    toEl.title = built.method + ' ' + built.url + (built.body && built.method !== 'GET' && built.method !== 'HEAD' ? '\n请求体：' + built.body : '');
+    diffEl.textContent = '';
+    diffEl.appendChild(el('span', 'replay-diff-chip changed', '按表格逐行发送 ' + t.pairs.length + ' 组条件（第 1 行示例）'));
+    t.maps.forEach(function (m) {
+      var sample = '';
+      first.assigns.forEach(function (a) {
+        if (sameParam(a.param, m.param)) sample = a.val;
+      });
+      diffEl.appendChild(el('span', 'replay-diff-chip', m.param.key + ' ← 列 ' + IMP.colName(m.col) +
+        (sample !== '' ? '（' + shortValue(sample, 18) + '）' : '')));
+    });
+    if (t.truncated) diffEl.appendChild(el('span', 'replay-diff-none', '· 超过 ' + MAX_IMPORT_ROWS + ' 行，只发送前 ' + MAX_IMPORT_ROWS + ' 行'));
+    $('replayRunBtn').textContent = '按表格批量查询 ' + t.pairs.length + ' 行并合并';
+  }
+
   function openReplayPanel() {
     if (!state.current || !state.current.request || !state.current.request.url) {
       toast('该记录没有捕获到请求信息，无法重放');
@@ -2920,6 +3341,8 @@
     state.replaySizes = sizeCands;
     state.replaySize = sizeCands[0] || null;
     state.replayExtraRows = [];
+    state.replayTable = null;
+    closeImportModal();
 
     /* 下拉排序：页码 / 偏移 → 每页数量 → 有值参数 → 空值参数（同组保持请求里的原始顺序） */
     var rank = function (p) {
@@ -3016,11 +3439,13 @@
     $('replayPlanBtn').hidden = !plan;
 
     fillReplayParamUi(false);
+    syncReplayTableUi();
 
     var kind = state.current.kind || 'json';
     var hint = '';
     if (ordered.length > 1) hint += '在「参数」里选要改的参数：填 1 个值发 1 次；每行 1 个值会依次查询并合并成一张表；点「再改一个参数」可一次改多个。';
     else if (!ordered.length) hint += '该请求没有可修改的参数：可直接重新发送当前请求一次。';
+    if (ordered.length) hint += ' 点「从表格导入」可粘贴 Excel 或选择 xlsx / CSV：每行一组条件，按行批量查询。';
     if (state.replaySize) hint += ' 改「每页数量」可一次拿更多行（例如 10 → 100）。';
     if (kind === 'html' || kind === 'hybrid') hint += ' 当前为 HTML 表格 / 混合响应，按所选数据表解析后合并。';
     if (plan) hint += ' 已载入上次方案' + (planMatched || !plan.param ? '' : '（参数已变化）') + '，可点「按方案重发并导出」。';
@@ -3124,6 +3549,7 @@
   function updateReplayPreview() {
     if (!state.current || !state.current.request) return;
     var req = state.current.request;
+    if (state.replayTable) { updateReplayTablePreview(req); return; }
     var f = replayFormValues();
     var fromEl = $('replayFrom');
     var toEl = $('replayTo');
@@ -3357,20 +3783,34 @@
     /* 从「翻页合并 / 批量合并」生成的条目再次重发时，沿用合并前的数据表路径（sourcePath） */
     var path = (state.current && (state.current.sourcePath || state.current.replayPath)) || (cfg ? cfg.path : '$');
     var meta = findEntry(state.currentId);
-    saveReplayPlan((meta && meta.url) || req.url, param, fv.start, fv.step, fv.max, sizeVal, delay, force,
-      fv.rows.filter(function (r) { return !r.primary; }));
+    var table = state.replayTable;
+    /* 表格模式的查询条件来自导入的表格，不覆盖手填参数的抓取方案 */
+    if (!table) {
+      saveReplayPlan((meta && meta.url) || req.url, param, fv.start, fv.step, fv.max, sizeVal, delay, force,
+        fv.rows.filter(function (r) { return !r.primary; }));
+    }
 
     /*
      * 生成要依次发送的请求序列，每项 { assigns: [{ param, val }], label }：
+     *   表格模式：导入的每一行 = 一组参数值，逐行发送；
      *   页码模式：主参数按 起始值 + i × 步长 递增，附加参数固定为各自的单值；
      *   批量值：每行一个值，按行取值的组合依次发送（多行都批量时按笛卡尔积，上限 100）；
      *   单次：所有参数行各取单值发 1 次。
      */
-    var batchMode = fv.batch;
-    var batchUnit = fv.batchRows.length > 1 ? '组' : '个值';
+    var batchMode = fv.batch || !!table;
+    var batchUnit = table ? '行' : (fv.batchRows.length > 1 ? '组' : '个值');
     var seq = [];
     var seqCapped = false;
-    if (fv.paging && fv.numeric && !batchMode) {
+    var srcRows = [];
+    if (table) {
+      table.pairs.forEach(function (tp, ti) {
+        var rowLabel = '第 ' + (ti + 1) + ' / ' + table.pairs.length + ' 行（' + tp.assigns.map(function (a) {
+          return a.param.key + '=' + shortValue(a.val, 14);
+        }).join(' · ') + '）';
+        seq.push({ assigns: tp.assigns, label: rowLabel });
+      });
+      srcRows = table.maps.map(function (m) { return { param: m.param }; });
+    } else if (fv.paging && fv.numeric && !batchMode) {
       for (var si = 0; si < fv.max; si++) {
         var pv = fv.start + si * fv.step;
         var pagingAssigns = fv.rows.map(function (r) {
@@ -3412,12 +3852,13 @@
     }
     var total = seq.length;
 
-    /* 合并结果里要作为「来源列」的参数：批量行全部带上；单次重发只改了主参数时也带上 */
-    var srcRows = [];
-    if (batchMode) {
-      srcRows = fv.rows.filter(function (r) { return r.batch; });
-    } else if (!fv.paging && param) {
-      srcRows = fv.rows.filter(function (r) { return r.primary && String(r.single) !== String(r.param.value); });
+    /* 合并结果里要作为「来源列」的参数：表格模式用映射的参数列；批量行全部带上；单次重发只改了主参数时也带上 */
+    if (!table) {
+      if (batchMode) {
+        srcRows = fv.rows.filter(function (r) { return r.batch; });
+      } else if (!fv.paging && param) {
+        srcRows = fv.rows.filter(function (r) { return r.primary && String(r.single) !== String(r.param.value); });
+      }
     }
 
     var controller = new AbortController();
@@ -3561,13 +4002,22 @@
     }
     var failNote = failedPages ? '，失败 ' + failedPages + (batchMode ? ' ' + batchUnit : ' 页') : '';
     var statusText;
-    if (batchMode) {
+    var toastText;
+    if (table) {
+      statusText = '完成：表格 ' + total + ' 行条件 → ' + pages + ' 行有数据，共 ' + rows.length + ' 行' +
+        (emptyValues ? '（无数据 ' + emptyValues + ' 行）' : '') + failNote + (stopReason ? '（' + stopReason + '）' : '');
+      toastText = '已合并表格 ' + total + ' 行条件：' + pages + ' 行有数据，共 ' + rows.length + ' 行' +
+        (emptyValues ? '，无数据 ' + emptyValues + ' 行' : '') + failNote + (stopReason ? ' · ' + stopReason : '');
+    } else if (batchMode) {
       statusText = '完成：' + pages + ' / ' + total + ' ' + batchUnit + '，共 ' + rows.length + ' 行' +
         (emptyValues ? '（无数据 ' + emptyValues + ' ' + batchUnit + '）' : '') +
         (seqCapped ? '（超过 100 ' + batchUnit + '，已截断）' : '') +
         failNote + (stopReason ? '（' + stopReason + '）' : '');
+      toastText = '已合并 ' + pages + ' ' + batchUnit + '共 ' + rows.length + ' 行' +
+        (emptyValues ? '，无数据 ' + emptyValues + ' ' + batchUnit : '') + failNote + (stopReason ? ' · ' + stopReason : '');
     } else {
       statusText = '完成：' + pages + (fv.paging || !param ? ' 页' : ' 次') + '，共 ' + rows.length + ' 行' + failNote + (stopReason ? '（' + stopReason + '）' : '');
+      toastText = '已合并 ' + pages + ' 页共 ' + rows.length + ' 行' + failNote + (stopReason ? ' · ' + stopReason : '');
     }
     var entry = {
       id: 'r' + (++state.replaySeq) + '-' + Date.now().toString(36),
@@ -3586,6 +4036,7 @@
       replayPages: pages,
       replayFailed: failedPages,
       replayBatch: batchMode ? total : 0,
+      replayTableRows: table ? total : 0,
       replayParamKey: param ? param.key : '',
       replayPath: '$',
       sourcePath: path
@@ -3599,11 +4050,10 @@
     if (!state.replayRunning && state.current && state.current.id === entry.id) {
       $('replayPanel').hidden = false;
       autoSizeReplayValues();
+      syncReplayTableUi();
       updateReplayPreview();
     }
-    toast(batchMode
-      ? '已合并 ' + pages + ' ' + batchUnit + '共 ' + rows.length + ' 行' + (emptyValues ? '，无数据 ' + emptyValues + ' ' + batchUnit : '') + failNote + (stopReason ? ' · ' + stopReason : '')
-      : '已合并 ' + pages + ' 页共 ' + rows.length + ' 行' + failNote + (stopReason ? ' · ' + stopReason : ''));
+    toast(toastText);
     return true;
   }
 
@@ -3879,6 +4329,7 @@
     /* 键盘快捷键：/ 聚焦搜索，Esc 关闭菜单 */
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
+        if (!$('importOverlay').hidden) { closeImportModal(); return; }
         if (state.drill) { closeDrill(); return; }
         closeMenus();
         return;
@@ -3993,6 +4444,86 @@
 
     /* 改参数重发：再添加一行要修改的参数 */
     $('replayAddParamBtn').addEventListener('click', addExtraParamRow);
+
+    /* 从表格批量导入（粘贴 / xlsx / csv） */
+    $('replayImportBtn').addEventListener('click', openImportModal);
+    $('replayTableClearBtn').addEventListener('click', clearReplayTable);
+    $('replayTableReimportBtn').addEventListener('click', openImportModal);
+    $('importCloseBtn').addEventListener('click', closeImportModal);
+    $('importCancelBtn').addEventListener('click', closeImportModal);
+    $('importApplyBtn').addEventListener('click', applyImportTable);
+    $('importFileBtn').addEventListener('click', function () {
+      $('importFileInput').click();
+    });
+    $('importOverlay').addEventListener('click', function (ev) {
+      if (ev.target === $('importOverlay')) closeImportModal();
+    });
+    $('importHeader').addEventListener('change', function () {
+      var st = state.importState;
+      if (!st) return;
+      st.hasHeader = !!$('importHeader').checked;
+      st.mapping = {};
+      refreshImportTable(true);
+    });
+    $('importSheet').addEventListener('change', function () {
+      var st = state.importState;
+      if (!st) return;
+      st.sheetIdx = Number($('importSheet').value) || 0;
+      st.mapping = {};
+      st.hasHeader = guessImportHeader((importSheet() || {}).rows);
+      $('importHeader').checked = !!st.hasHeader;
+      refreshImportTable(true);
+    });
+    $('importPaste').addEventListener('input', function () {
+      var st = state.importState;
+      if (!st) return;
+      var text = $('importPaste').value;
+      if (!text.trim()) {
+        st.sheets = [];
+        st.sheetIdx = 0;
+        st.fileName = '';
+        st.fromPaste = false;
+        st.mapping = {};
+        refreshImportTable(true);
+        return;
+      }
+      var parsed = { rows: [] };
+      try { parsed = IMP.parseDelimited(text); } catch (e) { parsed = { rows: [] }; }
+      st.sheets = [{ name: '粘贴的表格', rows: parsed.rows }];
+      st.sheetIdx = 0;
+      st.fileName = '';
+      st.fromPaste = true;
+      st.mapping = {};
+      st.hasHeader = guessImportHeader(parsed.rows);
+      $('importHeader').checked = !!st.hasHeader;
+      refreshImportTable(true);
+    });
+    $('importFileInput').addEventListener('change', async function () {
+      var file = $('importFileInput').files && $('importFileInput').files[0];
+      $('importFileInput').value = '';
+      if (!file || !state.importState) return;
+      try {
+        var buf = await file.arrayBuffer();
+        var sheets = [];
+        if (/\.xlsx$/i.test(file.name || '')) {
+          var parsed = await IMP.parseXlsx(buf);
+          sheets = parsed.sheets || [];
+        } else {
+          var text = IMP.decodeText(buf);
+          var pd = IMP.parseDelimited(text);
+          sheets = [{ name: file.name || '表格', rows: pd.rows }];
+        }
+        if (!sheets.length || !sheets.some(function (s) { return s.rows && s.rows.length; })) {
+          toast('文件里没有读到数据：' + (file.name || ''));
+          return;
+        }
+        if ($('importPaste')) $('importPaste').value = '';
+        beginImportSheets(sheets, file.name || '表格');
+        toast('已读取 ' + (file.name || '表格') + '：' + (importSheet().rows.length) + ' 行');
+      } catch (err) {
+        toast('读取表格失败：' + (err && err.message ? err.message : err));
+      }
+    });
 
     /* 收起 / 展开「翻页与每页数量」 */
     $('replayRangeToggle').addEventListener('click', function () {

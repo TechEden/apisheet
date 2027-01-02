@@ -26,7 +26,7 @@
 | 🔎 **JSON 下钻** | 单元格值为 JSON（对象 / 数组 / JSON 字符串）时带「下钻」标记，点击逐层查看：对象按字段 / 值展示，数组按子表展示，可返回上一级；支持「复制表格」（TSV 粘贴进 Excel）与「复制 JSON」 |
 | 🧮 **全部展开** | 详情区工具栏一键把当前表里值为 JSON 的单元格摊平成宽表（类似 pandas `json_normalize`）：嵌套对象拆成 `父键.子键` 列，对象数组每项展成一行；展开后的表可直接筛选 / 复制 / 导出，再点「恢复原表」还原 |
 | 📤 **一键导出** | 美化 Excel（微软雅黑 9 号、冻结首行、自动筛选、斑马纹、DEFLATE）、CSV、TSV、JSON、多 Sheet 批量导出 |
-| 🧪 **复现与调试** | 复制 Python / cURL / fetch（默认脱敏、可带 HttpOnly Cookie）、**改参数重发**（列出全部参数，改任意字段；填 1 个值发 1 次，粘贴一列多个值逐个查询并合并；翻页连续发送；实时预览原请求 → 改后请求；JSON / HTML 表格 / 混合响应）、重发方案记忆、HAR 导入导出 |
+| 🧪 **复现与调试** | 复制 Python / cURL / fetch（默认脱敏、可带 HttpOnly Cookie）、**改参数重发**（列出全部参数，改任意字段；填 1 个值发 1 次，粘贴一列多个值逐个查询并合并；**从表格导入**：粘贴 Excel 区域 / .xlsx / .csv，每行一组条件逐行查询并合并；翻页连续发送；实时预览原请求 → 改后请求；JSON / HTML 表格 / 混合响应）、重发方案记忆、HAR 导入导出 |
 | 🧭 **侧边面板自动跟随** | 面板先打开、页面后加载也会自动连上；切换标签页 / 刷新 / 跳转后自动重连；**更新扩展后已打开的旧页面自动补注入捕获脚本，不用刷新网页** |
 | 🎨 **界面与主题** | 右侧 Side Panel + 浮窗 + 大屏；图标按钮带即时悬浮提示；**移动蓝（默认）/ 森林绿 / 极光紫 / 琥珀橙** 四套主题，适配系统深浅色 |
 | 💾 **配置备份** | 一键导出 / 导入配置 JSON（字段记忆、重发方案、收藏、屏蔽接口、过滤规则、开关与配色），换电脑或重装后快速恢复 |
@@ -41,7 +41,7 @@
 | --- | --- | --- | --- |
 | <img src="docs/screenshot-theme-blue.png" width="240" /> | <img src="docs/screenshot-popup.png" width="240" /> | <img src="docs/screenshot-theme-violet.png" width="240" /> | <img src="docs/screenshot-theme-amber.png" width="240" /> |
 
-> 更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-menu.png`（操作菜单）、`docs/screenshot-replay.png`（改参数重发）、`docs/screenshot-batch.png`（批量值循环查询）、`docs/screenshot-batch-result.png`（批量合并结果）、`docs/screenshot-multi-param.png`（一次改多个参数）、`docs/screenshot-drill.png`（JSON 下钻）、`docs/screenshot-flatten.png`（主表全部展开）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-guide.png`（使用说明页）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。当前版本：**1.15.0**。
+> 更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-menu.png`（操作菜单）、`docs/screenshot-replay.png`（改参数重发）、`docs/screenshot-batch.png`（批量值循环查询）、`docs/screenshot-batch-result.png`（批量合并结果）、`docs/screenshot-multi-param.png`（一次改多个参数）、`docs/screenshot-import.png`（从表格批量导入）、`docs/screenshot-drill.png`（JSON 下钻）、`docs/screenshot-flatten.png`（主表全部展开）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-guide.png`（使用说明页）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。当前版本：**1.16.0**。
 
 ## 它能做什么
 
@@ -71,6 +71,7 @@
   - **一次改多个参数**：点 **＋ 再改一个参数** 可再加一行（默认只有 1 行，可继续添加 / 逐行 × 移除），适合同时改多个条件，或**每页数量没被自动识别时手动加参数兜底**；附加行同样支持单值 / 多行批量。
   - **单个值**：改一个值点 **重新发送** 发 1 次；结果表第一列会自动带上来源参数列（如 `searchInfo_CUST_SERVICE_ID`），方便核对。
   - **批量值**：在「新值」里粘贴一列（**每行一个值**，自动去重）→ 按钮变成「批量查询 N 个值并合并」，依次用每个值重发并合并成一张表，每行带上来源参数列；查询不到数据的值自动跳过并在状态里汇总「无数据 N 个值」，失败自动重试后跳过、连续 3 个失败才停止。**多个参数都填多行**时按组合（笛卡尔积）发送，按钮显示「批量查询 N 组并合并」（上限 100 组）。
+  - **从表格导入（每行 = 一组条件）**：点 **从表格导入** 打开弹窗——粘贴从 Excel / WPS 复制的区域（带表头），或选择本地 `.xlsx` / `.csv` 文件，也可以只贴一列值（单参数批量查询，自动对应到当前选中的参数）。弹窗里检查表格、把每个参数对应到表格列（表头名与参数名相同自动对应，可改成「不使用」或换列），应用后回到面板显示「已导入表格」卡片与第一行条件的请求预览；点 **按表格批量查询 N 行并合并** 逐行发送，结果合并成一张表并在前面带上映射的参数列（来源列）。同一组条件自动去重、空行跳过、单次上限 300 行；点「改回手填」回到手动改参数。表格全部在本机解析（xlsx 不上传，CSV 支持 UTF-8 / GBK）。
   - **翻页**：选中页码 / 偏移参数时把「发送次数」调大（最多 100）即连续发送、页码按「每次 +」递增并自动合并成一张表，按钮变成「连续发送 N 次并合并」；「起始值」与「新值」单行时双向同步。
   - **每页数量**：自动识别参数名 `size / pageSize / page_size / limit / per_page / perPage / rows / ps` 以及带前缀的命名（如 `custInfoNavBar_pagesize`），值为正数时在「翻页与每页数量」里出现输入框；改大（如 10 → 100）后点 **重新发送** 即可一次拿更多行。**没识别出来时**（如 `limitCount`、`pageCount` 这类命名）该输入框会隐藏，点「＋ 再改一个参数」手动选它改值即可。
   - **JSON、HTML 表格与「HTML 片段 + 尾部 JSON」混合响应都支持**（按所选数据表逐页解析并合并）。每次间隔可调（默认 300ms），单次失败自动重试 2 次，仍失败则跳过该次继续（连续 3 次失败才停止）；整页签名（行数 + 首行 / 中间行 / 末行 + 列名）判断重复页，可勾选「重复页也继续」强制发送；页码模式下遇到空页、重复页、不足一页自动停止。
@@ -153,6 +154,7 @@ GitHub Release 附件同时提供打包好的 `apisheet-<版本>.crx`：打开 `
 - 参数从当前接口的 URL query、JSON 请求体、`application/x-www-form-urlencoded` 表单体中全部列出；页码类 `page / p / pageNum / pageNo / pageIndex / current / currentPage`（含带前缀的 `xxx_current` / `xxx_page` 等），偏移类 `offset / start / skip / from`，每页数量类 `size / pageSize / page_size / limit / per_page / perPage / rows / ps`（含 `xxx_pagesize` 等）。页码 / 偏移 / 每页数量只在值为数字时识别，其余按普通参数处理。
 - 批量值模式：每行一个值、按原顺序去重；逐个发送（沿用每次间隔、失败重试 2 次后跳过、连续 3 个失败停止），不套用页码模式的「重复页 / 不足一页停止」规则；空结果记为「无数据」并继续；合并结果每行第一列是来源参数列（如 `searchInfo_CUST_SERVICE_ID`）。非页码参数只改单个值重发时也会带上该来源列；页码模式不额外加列。
 - 参数值按 `application/x-www-form-urlencoded` / URL query 规则重新编码；JSON 体保持原字段类型（数字 / 布尔 / 对象）；原值为对象的字段在「新值」里按 JSON 文本编辑。
+- 表格导入模式：表格每一行是一组参数值，按行依次发送（与批量值同样沿用每次间隔、失败重试 2 次后跳过、连续 3 次失败停止的规则），合并结果把映射的参数列作为来源列放在前面；同一组条件自动合并、空行跳过、最多 300 行；表格模式不写入重发方案，也不套用页码模式的「重复页 / 不足一页停止」规则。粘贴 / CSV 支持制表符、逗号、分号、竖线分隔与引号单元格；xlsx 按工作簿读取工作表（多表可切换），解析共享字符串、内联字符串、数值、布尔与日期样式单元格，取公式缓存值不重新计算。
 - 面板顶部「原请求 → 改后请求」实时预览由当前输入直接计算（含 URL 与 POST 体）：单值 / 翻页时按钮为「重新发送」或「连续发送 N 次并合并」，批量值时为「批量查询 N 个值并合并」，提交值都做了与预览一致的范围兜底（次数 1–100、间隔 0–5000 毫秒）。
 - 重发时沿用原请求的方法、请求头与请求体（去掉 Cookie / Host / Content-Length / Origin / Referer / Accept-Encoding，Cookie 由浏览器 `credentials: 'include'` 自动携带）；响应中的大整数同样保真。
 - 每页响应统一用 `analyzeText` 解析，所以 JSON、HTML 表格、HTML 片段 + 尾部 JSON 的混合响应都能按数据表路径逐页取行并合并。
@@ -168,7 +170,7 @@ GitHub Release 附件同时提供打包好的 `apisheet-<版本>.crx`：打开 `
 - 捕获不到：内联 JSON、JSONP、WebSocket、Web Worker / Service Worker 内发出的请求；非文本二进制响应（`application/octet-stream`、图片、音视频、字体、SSE、JS、CSS）按响应头跳过。
 - 浏览器内置页面（`chrome://`、扩展商店、PDF 查看器等）不允许注入脚本，无法捕获；扩展更新前就打开的旧页面需要等自动补注入完成后（或打开面板 / 点一次查询）才开始捕获。
 - `XMLHttpRequest` 且 `responseType = 'json'` 时浏览器已完成解析，超过 2^53 的整数无法还原；`responseType = '' / 'text' / 'blob' / 'arraybuffer'` 与 `fetch` 走原文解析可保真。
-- 改参数重发支持 JSON、HTML 表格与混合响应；需要接口允许扩展直接请求（依赖登录态时由浏览器自动带 Cookie）；不支持需要动态签名的参数；可以改 URL query / 表单体 / JSON 体顶层的任意参数值（一次可改多个参数），但暂不支持改请求头、Cookie、嵌套字段或二进制请求体；批量值一次最多 100 个值（每行一个），多个参数都填多行时按组合发送、上限 100 组。
+- 改参数重发支持 JSON、HTML 表格与混合响应；需要接口允许扩展直接请求（依赖登录态时由浏览器自动带 Cookie）；不支持需要动态签名的参数；可以改 URL query / 表单体 / JSON 体顶层的任意参数值（一次可改多个参数），但暂不支持改请求头、Cookie、嵌套字段或二进制请求体；批量值一次最多 100 个值（每行一个），多个参数都填多行时按组合发送、上限 100 组；从表格导入单次最多 300 行，xlsx 只读取单元格值（不解析合并单元格格式、不重新计算公式），不支持 zip64 格式的 xlsx。
 - 翻页合并条目与 HAR 导入条目保存在当前面板内存中，关闭 / 刷新面板后消失（可先导出 Excel 或 HAR）。
 - 「刷新不丢」只在同一标签页、同源刷新时恢复；导航到新地址、关闭标签页、点击「清空」或关闭开关都会清除；最多保存 300 条 / 120 MB。
 - 脱敏基于字段名启发式匹配，URL 中非敏感名的签名参数、字符串正文里的凭据可能不会被替换，分享前请人工检查。
@@ -190,7 +192,8 @@ apisheet/
 │   ├── flatten.js         # 探测表、扁平化、大整数无损解析、CSV / TSV / JSON
 │   ├── sanitize.js        # 敏感字段脱敏（请求头 / URL / 请求体 / JSON）
 │   ├── har.js             # HAR 1.2 导出 / 导入
-│   ├── xlsx.js            # 零依赖 XLSX（微软雅黑 9 号 / 垂直居中 / 斑马纹 / DEFLATE）
+│   ├── xlsx.js            # 零依赖 XLSX 写出（微软雅黑 9 号 / 垂直居中 / 斑马纹 / DEFLATE）
+│   ├── sheet-import.js    # 零依赖表格导入：粘贴 / CSV / TSV / XLSX 解析（本机解析，不上传）
 │   ├── export-worker.js   # 独立线程生成并压缩 Excel
 │   ├── python.js          # 生成 Python requests / cURL / fetch 代码
 │   ├── popup.html/css/js  # Side Panel / 浮窗 / 大屏共用界面
@@ -222,11 +225,13 @@ CHROME_PATH=/path/to/chromium node e2e-v110.mjs
 CHROME_PATH=/path/to/chromium node e2e-flatten.mjs
 CHROME_PATH=/path/to/chromium node e2e-v114.mjs
 CHROME_PATH=/path/to/chromium node e2e-v115.mjs
+CHROME_PATH=/path/to/chromium node e2e-v116.mjs
 ```
 
-- `unit.mjs`：大整数保真、脱敏、cURL / fetch、HAR 导出导入、JSON 下钻识别（`parseNestedJson`）等纯函数单元测试。
+- `unit.mjs`：大整数保真、脱敏、cURL / fetch、HAR 导出导入、JSON 下钻识别（`parseNestedJson`）、主表全部展开（`flattenAllRows`）、表格导入解析（`sheet-import.js`：TSV / CSV / 引号 / GBK / worksheet / 日期样式 / xlsx 压缩与不压缩往返）等纯函数单元测试。
 - `e2e.mjs` 验证 **65 项**：捕获与归类（含 HTML 表格）、全部展开 / 全部收起、按接口 / 按时间切换、搜索、字段记忆、行筛选、空列隐藏、Excel 字体 / 字号 / 垂直居中 / 压缩、批量多 Sheet、单条删除、同完整 URL 与同接口路径去重、收藏持久化 / 只看收藏 / 收藏置顶 / 清除收藏、点选定位、Python 代码、页面浮窗、窄屏响应式、暂停 / 继续、清空与角标。
 - `e2e-v19.mjs` 验证 **17 项**：HTML 表格响应翻页合并与导出、混合响应翻页、每页间隔生效、失败页自动重试、失败页跳过继续、整页签名判重与「重复页也继续」、行筛选按接口记忆并在面板刷新后恢复、抓取方案持久保存 / 回填 / 「按方案重发并导出」与清除记忆。
+- `e2e-v116.mjs` 验证 **13 项**：改参数重发「从表格导入」入口与弹窗初始态；粘贴多列 TSV 自动按表头对应参数、预览 3 列 × 4 行、重复行合并提示；切换「第一行是表头」；手动把参数改为「不使用」；应用后显示已导入表格卡片、隐藏手填区、第一行示例预览与按钮文案；逐行发送合并 5 行（1 组无数据跳过）并带 svc / region / limitCount 来源列、列表标注「表格批量 3 行」；「改回手填」；只贴一列值自动识别为值列表并对应到当前参数；CSV 文件按表头乱序对应；多工作表 XLSX 解析数值列并按行查询合并。
 - `e2e-v115.mjs` 验证 **8 项**：首次安装显示新手指引条、点「知道了」关闭并持久记住、设置里「重新显示新手指引」恢复、设置与空状态都能打开使用说明页（新标签页）、说明页版本号与清单一致、目录 / 常见问题 / 权限说明章节齐全且无脚本报错。
 - `e2e-v114.mjs` 验证 **27 项**：侧边面板先打开、页面后加载时自动连接并显示捕获；切换标签页自动跟随（不误绑到别的标签页、来回切换内容随激活页变化）；参数下拉列出全部参数（URL / 表单体 / JSON 体）并识别带前缀的页码 / 每页数量参数；改普通参数单个值重发并带来源列；粘贴一列多个值去重、逐个查询、合并成表；无数据的值跳过并汇总；HTML 表格按批量值合并并保留原列名；「起始值」与「新值」双向同步；面板连不上旧页面时自动补注入并重试（无需刷新）、补注入后新请求立即被捕获；「再改一个参数」一次改多个参数（未识别的每页数量参数兜底、多参数一起生效、两个批量行按组合发送、移除附加行、方案恢复附加行）。
 - `e2e-v110.mjs` 验证 **18 项**：入口「改参数重发」与面板标题、原请求 → 改后请求实时预览、改每页数量后预览与改动摘要更新、发送次数改为 3 时按钮变「连续发送 3 次并合并」、默认 1 次重发返回 10 行、连续发送 2 次合并 10 行、悬浮提示（收藏 / 屏蔽 / 最新 / 顶栏设置）与移开隐藏、更多菜单收藏入口、导出配置 JSON、导入配置（确认摘要、合并收藏 / 屏蔽 / 规则 / 方案、应用主题与开关）、非法 JSON 与结构不对文件的提示。
