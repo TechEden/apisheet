@@ -33,6 +33,8 @@ export function startServer(port = 0) {
   const custRow = (k) => '<tr><td>客户 ' + String(k).padStart(2, '0') + '</td><td>' + (k % 2 === 0 ? '停用' : '正常') + '</td><td>' + (k * 100) + '</td><td>北京</td></tr>';
   const server = http.createServer(async (req, res) => {
     try {
+      /* 测试用：允许跨源读取（e2e-v117 用第二个端口模拟另一个站点） */
+      res.setHeader('Access-Control-Allow-Origin', '*');
       const u = new URL(req.url, 'http://127.0.0.1');
       const p = u.pathname;
 
@@ -40,6 +42,13 @@ export function startServer(port = 0) {
         const html = await readFile(join(here, 'test-page.html'));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(html);
+        return;
+      }
+
+      if (p === '/test-blank.html') {
+        /* 空白测试页：不自动发任何请求，供需要精确控制捕获列表的 e2e 使用 */
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>ApiSheet · 空白测试页</title></head><body><h1>空白测试页</h1><p>本页不会自动发请求。</p></body></html>');
         return;
       }
 

@@ -81,6 +81,21 @@
     <div class="settings-sep"></div>
 
     <div class="settings-section">
+      <div class="settings-title">站点分类与标签 <span class="settings-title-hint">按域名归类收藏的接口</span></div>
+      <div id="siteMgrList" class="site-mgr-list"></div>
+      <div class="site-cat-manage">
+        <span class="site-cat-label">分类</span>
+        <div id="siteCatList" class="site-cat-list"></div>
+      </div>
+      <div class="site-cat-add">
+        <input id="siteCatAddInput" class="settings-input" type="text" placeholder="新增分类名称，如 要客 / 月度报表" maxlength="12" autocomplete="off" spellcheck="false">
+        <button id="siteCatAddBtn" class="btn ghost xs" type="button">添加分类</button>
+      </div>
+      <p class="settings-note">分类为单选（预置可增删改），标签可自由输入多个。点站点行「编辑」或接口「更多 → 站点分类与标签…」设置；设置后可在左侧按分类 / 标签筛选。</p>
+    </div>
+    <div class="settings-sep"></div>
+
+    <div class="settings-section">
       <div class="settings-title">接口过滤规则 <span class="settings-title-hint">按当前站点保存</span></div>
       <input id="ruleInclude" class="settings-input" type="text" placeholder="包含正则，每行一个，如 orders|users" autocomplete="off" spellcheck="false">
       <input id="ruleExclude" class="settings-input" type="text" placeholder="排除正则，每行一个，如 ping|poll|\.js" autocomplete="off" spellcheck="false">
@@ -93,10 +108,18 @@
 
     <div class="settings-section">
       <div class="settings-title">配置备份 <span class="settings-title-hint">换电脑 / 重装后恢复</span></div>
+      <label class="settings-label" for="exportScope">导出范围</label>
+      <select id="exportScope" class="settings-select" title="全部＝完整配置；也可只导出其中一类，方便分享或单独备份">
+        <option value="all">全部配置</option>
+        <option value="fav">仅收藏与站点分类</option>
+        <option value="memory">仅字段记忆与抓取方案</option>
+        <option value="rules">仅屏蔽接口与过滤规则</option>
+        <option value="prefs">仅偏好开关与配色</option>
+      </select>
       <button id="exportConfigBtn" class="settings-action" type="button">导出配置（.json）</button>
       <button id="importConfigBtn" class="settings-action" type="button">导入配置…</button>
       <input id="configFileInput" type="file" accept=".json,application/json" hidden>
-      <p class="settings-note">导出内容：记住的数据表 / 字段 / 列设置 / 抓取方案、收藏、屏蔽接口、过滤规则与去重 / 脱敏 / Cookie / 配色等开关；<b>不包含</b>捕获到的接口数据。</p>
+      <p class="settings-note">导出内容：记住的数据表 / 字段 / 列设置 / 抓取方案、收藏与站点分类标签、屏蔽接口、过滤规则与去重 / 脱敏 / Cookie / 配色等开关；<b>不包含</b>捕获到的接口数据。</p>
     </div>
     <div class="settings-sep"></div>
 
@@ -133,17 +156,23 @@
       <div class="search-wrap">
         <div class="search-box">
           <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
-          <input id="searchInput" type="search" placeholder="搜索 URL、方法或状态码（按 / 聚焦）" autocomplete="off" spellcheck="false" aria-label="搜索请求">
+          <input id="searchInput" type="search" placeholder="搜索 URL、方法、状态码或结果内容（按 / 聚焦）" autocomplete="off" spellcheck="false" aria-label="搜索请求或结果内容" title="同时搜索接口地址与已捕获的响应内容：输入关键词会找出包含该内容的接口与数据行，点开即可看到命中的行">
         </div>
         <div class="list-tools">
           <button id="favFilterBtn" class="btn ghost xs fav-filter" type="button" title="只看已收藏的接口，再次点击显示全部">只看收藏</button>
           <button id="expandAllBtn" class="btn ghost xs expand-all" type="button" title="全部展开 / 全部收起接口下的请求">全部展开</button>
           <button id="groupToggleBtn" class="btn ghost xs group-toggle" type="button" title="按接口分组显示，或按捕获时间排列">按接口</button>
         </div>
+        <div id="siteFilters" class="site-filters" hidden>
+          <select id="siteCatFilter" class="mini-select" aria-label="按站点分类筛选" title="按站点分类筛选（设置 → 站点分类与标签，或接口「更多 → 站点分类与标签…」里设置）"></select>
+          <select id="siteTagFilter" class="mini-select" aria-label="按站点标签筛选" title="按站点标签筛选"></select>
+        </div>
       </div>
       <div id="entryList" class="list" role="list"></div>
       <div class="list-foot" id="listFoot"></div>
     </aside>
+
+    <div id="paneSplitter" class="pane-splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整列表与详情区大小" title="拖动调整列表与详情区的大小（窄屏为上下，宽屏为左右）；双击恢复默认"></div>
 
     <section class="detail-pane">
       <div id="emptyDetail" class="empty-detail"></div>
@@ -170,6 +199,7 @@
                 <button id="copyRawBtn" class="menu-item" type="button" role="menuitem">复制完整响应</button>
                 <button id="copyUrlBtn" class="menu-item" type="button" role="menuitem">复制接口地址</button>
                 <button id="favBtn" class="menu-item" type="button" role="menuitem">收藏此接口</button>
+                <button id="siteMetaBtn" class="menu-item" type="button" role="menuitem">站点分类与标签…</button>
                 <button id="blockBtn" class="menu-item danger" type="button" role="menuitem">屏蔽此接口</button>
               </div>
             </div>
@@ -281,7 +311,33 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
             <input id="rowFilterInput" type="search" placeholder="筛选行：关键词，空格 = 同时包含" autocomplete="off" spellcheck="false" aria-label="筛选当前表数据行">
           </div>
+          <button id="advFilterBtn" class="btn ghost xs adv-filter-btn" type="button" aria-expanded="false" title="列条件筛选（多条件：包含 / 等于 / 大于 / 为空…）与按主键去重；只作用于当前数据表的预览、导出与复制">条件 / 去重</button>
+          <span class="flex-spacer"></span>
           <span id="previewMeta" class="muted"></span>
+        </div>
+        <div id="advFilterPanel" class="adv-panel" hidden>
+          <div class="adv-sec">
+            <div class="adv-head">
+              <span class="adv-title">列条件筛选</span>
+              <span id="condHint" class="muted"></span>
+              <span class="flex-spacer"></span>
+              <button id="condAddBtn" class="btn ghost xs" type="button" title="添加一条列条件（多条条件需同时满足，并与上面的关键词筛选叠加）">＋ 添加条件</button>
+              <button id="condClearBtn" class="btn ghost xs" type="button" title="清空全部列条件">清空条件</button>
+            </div>
+            <div id="condList" class="cond-list"></div>
+          </div>
+          <div class="adv-sep"></div>
+          <div class="adv-sec">
+            <div class="adv-head">
+              <span class="adv-title">主键去重</span>
+              <span id="dedupeHint" class="muted"></span>
+            </div>
+            <div class="adv-dedupe-row">
+              <label class="adv-field"><span>按列</span><select id="dedupeKeySel" class="adv-select" title="按这一列判断重复：该列值相同的行只保留一条"></select></label>
+              <label class="adv-field"><span>保留</span><select id="dedupeKeepSel" class="adv-select" title="重复时保留最先出现还是最后出现的一条"><option value="first">首条</option><option value="last">末条</option></select></label>
+              <button id="dedupeClearBtn" class="btn ghost xs" type="button" title="关闭主键去重">关闭去重</button>
+            </div>
+          </div>
         </div>
         <div class="preview-wrap">
           <div id="previewEmpty" class="preview-empty" hidden></div>
@@ -364,6 +420,40 @@
         <span id="importFootInfo" class="muted grow"></span>
         <button id="importCancelBtn" class="btn ghost xs" type="button">取消</button>
         <button id="importApplyBtn" class="btn primary xs" type="button" disabled>应用映射，回到重发面板</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="siteMetaOverlay" class="drill-overlay" hidden>
+    <div id="siteMetaModal" class="drill-modal site-meta-modal" role="dialog" aria-modal="true" aria-labelledby="smTitle">
+      <div class="drill-head">
+        <div class="drill-head-text">
+          <div id="smTitle" class="drill-title">站点分类与标签</div>
+          <div id="smHost" class="drill-crumb"></div>
+        </div>
+        <div class="drill-actions">
+          <button id="smCloseBtn" class="btn ghost xs" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="site-meta-body">
+        <div class="sm-row">
+          <label class="sm-lbl" for="smCat">分类</label>
+          <select id="smCat" class="settings-select" title="单选分类；可在 设置 → 站点分类与标签 里增删分类"></select>
+        </div>
+        <div class="sm-row top">
+          <label class="sm-lbl" for="smTags">标签</label>
+          <div class="sm-tags-wrap">
+            <input id="smTags" class="settings-input" type="text" placeholder="多个标签用逗号或空格分隔，如：月度报表, 要客" autocomplete="off" spellcheck="false">
+            <div id="smTagSug" class="sm-tag-sug"></div>
+          </div>
+        </div>
+        <p class="settings-note">分类为单选（预置可增删），标签可多个；设置后可在左侧按分类 / 标签筛选，导出配置时也会一并带上。</p>
+      </div>
+      <div class="import-foot">
+        <span class="flex-spacer"></span>
+        <button id="smClearBtn" class="btn ghost xs" type="button" title="清除该站点已设置的分类与标签">清除</button>
+        <button id="smCancelBtn" class="btn ghost xs" type="button">取消</button>
+        <button id="smSaveBtn" class="btn primary xs" type="button">保存</button>
       </div>
     </div>
   </div>

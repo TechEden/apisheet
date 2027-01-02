@@ -18,6 +18,19 @@
   var PREFS_KEY = 'jc:prefs:v1';
   var MAX_PROFILES = 200;
   var MAX_IMPORT_ROWS = 300; // 从表格批量导入时单次最多发送的行数
+  var DEFAULT_SITE_CATS = ['工作', '测试', '财务', '其他'];
+  var COND_OPS = [
+    ['contains', '包含'],
+    ['notcontains', '不包含'],
+    ['eq', '等于'],
+    ['neq', '不等于'],
+    ['gt', '大于'],
+    ['gte', '大于等于'],
+    ['lt', '小于'],
+    ['lte', '小于等于'],
+    ['empty', '为空'],
+    ['notempty', '不为空']
+  ];
 
   function $(id) {
     return document.getElementById(id);
@@ -34,9 +47,18 @@
     current: null, // { id, json, tables }
     view: null, // { columns, rows } 全部列
     configs: new Map(), // id -> { path, hidden: Set, rowFilter, emptyShown: Set, sort, renames, order, widths }
-    prefs: { dedupe: false, profiles: {}, plans: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {}, blocked: {}, theme: 'blue', onboarded: false },
+    prefs: { dedupe: false, profiles: {}, plans: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {}, blocked: {}, theme: 'blue', onboarded: false, siteMeta: {}, siteCats: DEFAULT_SITE_CATS.slice(), layout: {} },
     localEntries: [], // 翻页合并 / HAR 导入产生的本地条目
     siteHost: '',
+    catFilter: '',
+    tagFilter: '',
+    siteMetaHost: '',
+    advOpen: false,
+    contentHits: new Map(), // 搜索结果内容命中的条目：id -> { rows, tables }
+    contentSearching: false,
+    searchTimer: null,
+    searchSeq: 0,
+    searchIndex: null, // { sig, map: id -> { json, html, lower } }
     filterRules: { include: '', exclude: '', sameHost: false },
     compiledRules: { include: [], exclude: [] },
     replayCandidates: [],
@@ -218,7 +240,14 @@
               filterRules: saved.filterRules && typeof saved.filterRules === 'object' ? saved.filterRules : {},
               blocked: saved.blocked && typeof saved.blocked === 'object' ? saved.blocked : {},
               theme: ['blue', 'green', 'violet', 'amber'].indexOf(saved.theme) !== -1 ? saved.theme : 'blue',
-              onboarded: !!saved.onboarded
+              onboarded: !!saved.onboarded,
+              siteMeta: saved.siteMeta && typeof saved.siteMeta === 'object' && !Array.isArray(saved.siteMeta) ? saved.siteMeta : {},
+              siteCats: Array.isArray(saved.siteCats) && saved.siteCats.length
+                ? saved.siteCats.filter(function (s) { return typeof s === 'string' && s.trim(); }).map(function (s) { return s.trim(); })
+                : DEFAULT_SITE_CATS.slice(),
+              layout: saved.layout && typeof saved.layout === 'object'
+                ? { listW: Math.max(0, Number(saved.layout.listW) || 0), listH: Math.max(0, Number(saved.layout.listH) || 0) }
+                : {}
             };
           }
           state.dedupe = state.prefs.dedupe;
@@ -232,19 +261,34 @@
     });
   }
 
+  function writePrefsNow() {
+    try {
+      var payload = {};
+      payload[PREFS_KEY] = state.prefs;
+      chrome.storage.local.set(payload, function () {
+        void chrome.runtime.lastError;
+      });
+    } catch (e) {}
+  }
+
   function savePrefs(immediate) {
     clearTimeout(state.prefTimer);
-    var write = function () {
-      try {
-        var payload = {};
-        payload[PREFS_KEY] = state.prefs;
-        chrome.storage.local.set(payload, function () {
-          void chrome.runtime.lastError;
-        });
-      } catch (e) {}
-    };
-    if (immediate) write();
-    else state.prefTimer = setTimeout(write, 250);
+    state.prefTimer = null;
+    if (immediate) writePrefsNow();
+    else {
+      state.prefTimer = setTimeout(function () {
+        state.prefTimer = null;
+        writePrefsNow();
+      }, 250);
+    }
+  }
+
+  function flushPendingPrefs() {
+    if (state.prefTimer) {
+      clearTimeout(state.prefTimer);
+      state.prefTimer = null;
+      writePrefsNow();
+    }
   }
 
   var THEMES = ['blue', 'green', 'violet', 'amber'];
@@ -321,6 +365,8 @@
       renames: cfg.renames || {},
       order: Array.isArray(cfg.order) ? cfg.order : null,
       widths: cfg.widths || {},
+      conds: normalizeConds(cfg.conds),
+      dedupe: cfg.dedupe && cfg.dedupe.key ? { key: cfg.dedupe.key, keep: cfg.dedupe.keep === 'last' ? 'last' : 'first' } : null,
       updated: Date.now()
     };
     var keys = Object.keys(state.prefs.profiles);
@@ -342,8 +388,322 @@
     if (state.prefs.favorites[key]) delete state.prefs.favorites[key];
     else state.prefs.favorites[key] = Date.now();
     savePrefs(true);
+    renderSiteFilters();
     renderList(true);
-    toast(isFavorite(key) ? '已收藏该接口，可点「只看收藏」筛选' : '已取消收藏');
+    if (!$('settingsMenu').hidden) renderSiteMgr();
+    toast(isFavorite(key) ? '已收藏该接口，可点「只看收藏」筛选，或「更多 → 站点分类与标签…」归类' : '已取消收藏');
+  }
+
+  /* ---------------- 站点分类与标签（1.17） ---------------- */
+  function getSiteMeta(host) {
+    var m = state.prefs.siteMeta && state.prefs.siteMeta[host];
+    return {
+      cat: m && typeof m.cat === 'string' ? m.cat : '',
+      tags: m && Array.isArray(m.tags) ? m.tags.filter(function (t) { return typeof t === 'string' && t; }) : []
+    };
+  }
+
+  function allSiteTags() {
+    var set = {};
+    var map = state.prefs.siteMeta || {};
+    Object.keys(map).forEach(function (h) {
+      var tags = map[h] && Array.isArray(map[h].tags) ? map[h].tags : [];
+      tags.forEach(function (t) { if (t) set[t] = 1; });
+    });
+    return Object.keys(set).sort(function (a, b) { return a.localeCompare(b, 'zh-CN'); });
+  }
+
+  function siteMetaCount() {
+    var map = state.prefs.siteMeta || {};
+    return Object.keys(map).filter(function (h) {
+      var m = map[h];
+      return m && ((m.cat && String(m.cat).trim()) || (Array.isArray(m.tags) && m.tags.length));
+    }).length;
+  }
+
+  function siteMatchesFilter(host) {
+    var catF = state.catFilter || '';
+    var tagF = state.tagFilter || '';
+    if (!catF && !tagF) return true;
+    var meta = getSiteMeta(host);
+    if (catF === '__none') {
+      if (meta.cat) return false;
+    } else if (catF) {
+      if (meta.cat !== catF) return false;
+    }
+    if (tagF && meta.tags.indexOf(tagF) === -1) return false;
+    return true;
+  }
+
+  function setSiteMeta(host, meta) {
+    if (!host) return;
+    if (!state.prefs.siteMeta) state.prefs.siteMeta = {};
+    var cat = meta && meta.cat ? String(meta.cat).trim() : '';
+    var tags = [];
+    if (meta && Array.isArray(meta.tags)) {
+      meta.tags.forEach(function (t) {
+        var s = String(t || '').trim();
+        if (s && tags.indexOf(s) === -1) tags.push(s);
+      });
+    }
+    if (!cat && !tags.length) delete state.prefs.siteMeta[host];
+    else state.prefs.siteMeta[host] = { cat: cat, tags: tags };
+    savePrefs(true);
+    renderSiteFilters();
+    renderSiteMgr();
+    renderList(true);
+    if (state.current) renderDetail();
+  }
+
+  function fillSelectOptions(sel, items, value) {
+    if (!sel) return;
+    sel.textContent = '';
+    items.forEach(function (it) {
+      var opt = el('option', '', it.label);
+      opt.value = it.value;
+      sel.appendChild(opt);
+    });
+    var has = items.some(function (it) { return it.value === value; });
+    sel.value = has ? value : (items[0] ? items[0].value : '');
+  }
+
+  function renderSiteFilters() {
+    var wrap = $('siteFilters');
+    if (!wrap) return;
+    var favN = Object.keys(state.prefs.favorites || {}).length;
+    var metaN = siteMetaCount();
+    wrap.hidden = !(favN || metaN);
+    var cats = state.prefs.siteCats || [];
+    var catItems = [{ value: '', label: '全部分类' }];
+    cats.forEach(function (c) { catItems.push({ value: c, label: c }); });
+    catItems.push({ value: '__none', label: '未分类' });
+    if (state.catFilter && state.catFilter !== '__none' && cats.indexOf(state.catFilter) === -1) state.catFilter = '';
+    fillSelectOptions($('siteCatFilter'), catItems, state.catFilter || '');
+    var tags = allSiteTags();
+    if (state.tagFilter && tags.indexOf(state.tagFilter) === -1) state.tagFilter = '';
+    var tagItems = [{ value: '', label: '全部标签' }];
+    tags.forEach(function (t) { tagItems.push({ value: t, label: '#' + t }); });
+    fillSelectOptions($('siteTagFilter'), tagItems, state.tagFilter || '');
+    $('siteCatFilter').classList.toggle('active', !!state.catFilter);
+    $('siteTagFilter').classList.toggle('active', !!state.tagFilter);
+  }
+
+  function renderSiteCats() {
+    var box = $('siteCatList');
+    if (!box) return;
+    box.textContent = '';
+    var cats = state.prefs.siteCats || [];
+    if (!cats.length) {
+      box.appendChild(el('span', 'site-cat-empty', '暂无分类，可在右侧添加'));
+      return;
+    }
+    cats.forEach(function (c) {
+      var chip = el('span', 'site-cat-chip');
+      chip.appendChild(el('span', '', c));
+      var x = el('button', '', '×');
+      x.type = 'button';
+      x.title = '删除分类「' + c + '」（已用该分类的站点会变为未分类，标签保留）';
+      x.setAttribute('aria-label', '删除分类 ' + c);
+      x.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        removeSiteCat(c);
+      });
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+  }
+
+  function addSiteCat() {
+    var input = $('siteCatAddInput');
+    var name = String(input && input.value || '').replace(/\s+/g, ' ').trim().slice(0, 12);
+    if (!name) {
+      toast('请输入分类名称');
+      return;
+    }
+    if (!state.prefs.siteCats) state.prefs.siteCats = [];
+    if (state.prefs.siteCats.indexOf(name) !== -1) {
+      toast('分类「' + name + '」已存在');
+      return;
+    }
+    state.prefs.siteCats.push(name);
+    savePrefs(true);
+    if (input) input.value = '';
+    renderSiteCats();
+    renderSiteFilters();
+    renderSiteMgr();
+    toast('已添加分类：' + name);
+  }
+
+  function removeSiteCat(name) {
+    state.prefs.siteCats = (state.prefs.siteCats || []).filter(function (c) { return c !== name; });
+    var map = state.prefs.siteMeta || {};
+    Object.keys(map).forEach(function (h) {
+      if (map[h] && map[h].cat === name) {
+        map[h].cat = '';
+        if (!map[h].tags || !map[h].tags.length) delete map[h];
+      }
+    });
+    if (state.catFilter === name) state.catFilter = '';
+    savePrefs(true);
+    renderSiteCats();
+    renderSiteFilters();
+    renderSiteMgr();
+    renderList(true);
+    if (state.current) renderDetail();
+    toast('已删除分类：' + name);
+  }
+
+  function siteHostFromKey(key) {
+    // 收藏 key 形如 'GET https://host/path'
+    var m = /^[A-Z]+\s+(https?:\/\/[^/]+)/i.exec(String(key || ''));
+    if (m) {
+      try { return new URL(m[1]).host; } catch (e) {}
+    }
+    try { return new URL(String(key || '').split(' ').pop()).host; } catch (e) { return ''; }
+  }
+
+  function siteFavoriteCounts() {
+    var out = {};
+    Object.keys(state.prefs.favorites || {}).forEach(function (k) {
+      var h = siteHostFromKey(k);
+      if (h) out[h] = (out[h] || 0) + 1;
+    });
+    return out;
+  }
+
+  function renderSiteMgr() {
+    var box = $('siteMgrList');
+    if (!box) return;
+    box.textContent = '';
+    var counts = siteFavoriteCounts();
+    var hosts = {};
+    Object.keys(counts).forEach(function (h) { hosts[h] = true; });
+    Object.keys(state.prefs.siteMeta || {}).forEach(function (h) { hosts[h] = true; });
+    var list = Object.keys(hosts).sort(function (a, b) {
+      var d = (counts[b] || 0) - (counts[a] || 0);
+      return d !== 0 ? d : a.localeCompare(b);
+    });
+    if (!list.length) {
+      box.appendChild(el('div', 'blocked-empty', '暂无收藏站点。收藏接口后可在这里按域名设置分类与标签'));
+      return;
+    }
+    var cats = state.prefs.siteCats || [];
+    list.forEach(function (host) {
+      var meta = getSiteMeta(host);
+      var row = el('div', 'site-mgr-item');
+      row.dataset.host = host;
+      var l1 = el('div', 'site-mgr-line');
+      var hostEl = el('span', 'site-mgr-host', host);
+      hostEl.title = host;
+      l1.appendChild(hostEl);
+      l1.appendChild(el('span', 'site-mgr-count', (counts[host] || 0) + ' 个收藏'));
+      row.appendChild(l1);
+      var l2 = el('div', 'site-mgr-line');
+      var sel = el('select', 'sm-cat-sel');
+      sel.dataset.host = host;
+      sel.title = '修改该站点的分类（单选）';
+      var catItems = [{ value: '', label: '未分类' }];
+      cats.forEach(function (c) { catItems.push({ value: c, label: c }); });
+      if (meta.cat && cats.indexOf(meta.cat) === -1) catItems.push({ value: meta.cat, label: meta.cat });
+      fillSelectOptions(sel, catItems, meta.cat || '');
+      sel.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      sel.addEventListener('change', function () {
+        var cur = getSiteMeta(host);
+        setSiteMeta(host, { cat: sel.value, tags: cur.tags });
+        toast(sel.value ? '已将 ' + host + ' 归为「' + sel.value + '」' : '已取消 ' + host + ' 的分类');
+      });
+      l2.appendChild(sel);
+      var tagsBox = el('span', 'site-mgr-tags');
+      meta.tags.forEach(function (t) {
+        var chip = el('span', 'site-chip tag', '#' + t);
+        chip.title = '标签：' + t;
+        tagsBox.appendChild(chip);
+      });
+      l2.appendChild(tagsBox);
+      var editBtn = el('button', 'sm-edit-btn', '编辑');
+      editBtn.type = 'button';
+      editBtn.title = '编辑该站点的分类与标签';
+      editBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openSiteMeta(host);
+      });
+      l2.appendChild(editBtn);
+      row.appendChild(l2);
+      box.appendChild(row);
+    });
+  }
+
+  function parseTagText(text) {
+    var out = [];
+    String(text || '').split(/[,，;；、\s]+/).forEach(function (t) {
+      var s = t.trim();
+      if (s && out.indexOf(s) === -1) out.push(s);
+    });
+    return out;
+  }
+
+  function renderSiteTagSuggestions() {
+    var box = $('smTagSug');
+    if (!box) return;
+    box.textContent = '';
+    var tags = allSiteTags();
+    tags.slice(0, 12).forEach(function (t) {
+      var b = el('button', 'sm-tag-btn', '#' + t);
+      b.type = 'button';
+      b.title = '点击加入 / 移除标签：' + t;
+      b.addEventListener('click', function () {
+        var cur = parseTagText($('smTags').value);
+        var i = cur.indexOf(t);
+        if (i === -1) cur.push(t); else cur.splice(i, 1);
+        $('smTags').value = cur.join(', ');
+      });
+      box.appendChild(b);
+    });
+  }
+
+  function openSiteMeta(host) {
+    if (!host) {
+      toast('没有可用的站点');
+      return;
+    }
+    state.siteMetaHost = host;
+    var meta = getSiteMeta(host);
+    $('smHost').textContent = host;
+    var cats = state.prefs.siteCats || [];
+    var items = [{ value: '', label: '未分类' }];
+    cats.forEach(function (c) { items.push({ value: c, label: c }); });
+    if (meta.cat && cats.indexOf(meta.cat) === -1) items.push({ value: meta.cat, label: meta.cat });
+    fillSelectOptions($('smCat'), items, meta.cat || '');
+    $('smTags').value = meta.tags.join(', ');
+    renderSiteTagSuggestions();
+    $('siteMetaOverlay').hidden = false;
+    try { $('smCat').focus(); } catch (e) {}
+  }
+
+  function closeSiteMeta() {
+    state.siteMetaHost = '';
+    $('siteMetaOverlay').hidden = true;
+  }
+
+  function saveSiteMeta() {
+    var host = state.siteMetaHost;
+    if (!host) { closeSiteMeta(); return; }
+    var cat = $('smCat').value || '';
+    var tags = parseTagText($('smTags').value);
+    setSiteMeta(host, { cat: cat, tags: tags });
+    closeSiteMeta();
+    var bits = [];
+    if (cat) bits.push('分类「' + cat + '」');
+    if (tags.length) bits.push('标签 ' + tags.length + ' 个');
+    toast(bits.length ? '已保存 ' + host + '：' + bits.join(' · ') : '已清除 ' + host + ' 的分类与标签');
+  }
+
+  function clearSiteMeta() {
+    var host = state.siteMetaHost;
+    if (!host) { closeSiteMeta(); return; }
+    setSiteMeta(host, { cat: '', tags: [] });
+    closeSiteMeta();
+    toast('已清除 ' + host + ' 的分类与标签');
   }
 
   /* ---------------- 屏蔽接口 ---------------- */
@@ -532,6 +892,10 @@
     $('cookieToggle').checked = !!state.prefs.cookies;
     $('persistToggle').checked = !!state.prefs.persist;
     loadSiteRules();
+    initSplitter();
+    renderSiteCats();
+    renderSiteFilters();
+    renderSiteMgr();
     await loadMeta(true);
 
     clearInterval(state.pollTimer);
@@ -541,6 +905,8 @@
     window.addEventListener('unload', function () {
       clearInterval(state.pollTimer);
     });
+    window.addEventListener('pagehide', flushPendingPrefs);
+    window.addEventListener('beforeunload', flushPendingPrefs);
   }
 
   function mergeEntries(remote) {
@@ -636,6 +1002,10 @@
     state.selectedIds.clear();
     state.configs.clear();
     state.expandedGroups.clear();
+    state.contentHits = new Map();
+    state.contentSearching = false;
+    state.searchIndex = null;
+    clearTimeout(state.searchTimer);
     if (state.replayRunning && state.replayAbort) { try { state.replayAbort.abort(); } catch (e) {} }
     if (!$('replayPanel').hidden && !state.replayRunning) $('replayPanel').hidden = true;
   }
@@ -815,6 +1185,10 @@
     }).join('|');
     var changed = sig !== state.entriesSignature;
     state.entriesSignature = sig;
+    if (changed && state.filter.trim().length >= 2) {
+      /* 捕获列表变化时，同步刷新「按结果搜索」的命中 */
+      scheduleContentSearch(260);
+    }
 
     renderTop();
     renderList(!first && !changed);
@@ -923,6 +1297,8 @@
     line2.appendChild(host);
     var parts = [];
     if (best) parts.push({ text: best.cols + ' 列' });
+    var ch = state.contentHits && state.contentHits.get(e.id);
+    if (ch) parts.push({ text: ch.rows > 0 ? '数据命中 ' + ch.rows + ' 行' : '结果命中', hit: true });
     if (e.replayPages) parts.push({ text: e.replayTableRows ? '表格批量 ' + e.replayTableRows + ' 行' : (e.replayBatch ? '批量 ' + e.replayPages + ' 值' : '合并 ' + e.replayPages + ' 页') });
     if (e.harImported) parts.push({ text: 'HAR' });
     if (e.status && e.status >= 400) parts.push({ text: 'HTTP ' + e.status, err: true });
@@ -930,7 +1306,7 @@
     parts.push({ text: fmtTime(e.time) });
     parts.forEach(function (p) {
       line2.appendChild(el('span', 'sep', '·'));
-      line2.appendChild(el('span', p.err ? 'err' : '', p.text));
+      line2.appendChild(el('span', p.err ? 'err' : (p.hit ? 'hit' : ''), p.text));
     });
 
     main.appendChild(line1);
@@ -1013,6 +1389,28 @@
     var best = latest.tables && latest.tables[0];
     var line2 = el('div', 'group-line2');
     line2.appendChild(el('span', 'entry-host', g.host));
+    var sm = getSiteMeta(g.host);
+    if (sm.cat) {
+      var catChip = el('button', 'site-chip', sm.cat);
+      catChip.type = 'button';
+      catChip.title = '站点分类：' + sm.cat + '（点击修改分类与标签）';
+      catChip.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openSiteMeta(g.host);
+      });
+      line2.appendChild(catChip);
+    }
+    sm.tags.slice(0, 2).forEach(function (t) {
+      var tagChip = el('button', 'site-chip tag', '#' + t);
+      tagChip.type = 'button';
+      tagChip.title = '站点标签：' + t + '（点击修改分类与标签）';
+      tagChip.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openSiteMeta(g.host);
+      });
+      line2.appendChild(tagChip);
+    });
+    if (sm.tags.length > 2) line2.appendChild(el('span', 'entry-host', '+' + (sm.tags.length - 2)));
     line2.appendChild(el('span', 'sep', '·'));
     line2.appendChild(el('span', '', best ? best.rows + ' 行' : '—'));
     line2.appendChild(el('span', 'sep', '·'));
@@ -1072,7 +1470,10 @@
     for (var i = state.entries.length - 1; i >= 0; i--) {
       var e = state.entries[i];
       if (!matchesRules(e)) continue;
-      if (!matchesFilter(e, f)) continue;
+      var urlHit = matchesFilter(e, f);
+      var dataHit = !!(f && state.contentHits && state.contentHits.has(e.id));
+      if (!urlHit && !dataHit) continue;
+      if (!siteMatchesFilter(hostOf(e.url))) continue;
       if (state.favoritesOnly && !isFavorite(groupKey(e))) continue;
       out.push(e);
     }
@@ -1121,7 +1522,8 @@
       if (!state.connected) text = '未连接到当前页面';
       else if (!state.entries.length) text = '还没有捕获到 JSON 响应';
       else if (state.favoritesOnly) text = '还没有收藏接口，点击分组右侧星标收藏';
-      else text = '没有匹配的请求';
+      else if (state.contentSearching) text = '正在搜索结果内容…';
+      else text = '没有匹配的请求或结果内容';
       list.appendChild(el('div', 'list-empty', text));
     }
 
@@ -1131,6 +1533,8 @@
     } else if (state.entries.length) {
       var favCount = Object.keys(state.prefs.favorites || {}).length;
       var suffix = favCount ? ' · 收藏 ' + favCount : '';
+      if (f && state.contentHits.size) suffix += ' · 结果命中 ' + state.contentHits.size + ' 个接口';
+      if (f && state.contentSearching) suffix += ' · 正在搜结果内容…';
       foot.textContent = state.grouped
         ? '共 ' + state.entries.length + ' 个请求 · ' + groupCount + ' 个接口' + suffix + ' · 最多保留 300 条'
         : '共 ' + state.entries.length + ' 个请求 · 最新在上' + suffix + ' · 最多保留 300 条';
@@ -1146,6 +1550,150 @@
     state.groupExpandAll = allExpanded;
 
     if (keepScroll) list.scrollTop = prevScroll;
+  }
+
+  /* ---------------- 按结果搜索：在已捕获的响应内容里找对应接口 ---------------- */
+  function searchIndexSig() {
+    return state.entriesSignature + '|' + state.localEntries.map(function (e) {
+      return e.id + ':' + (e.time || 0);
+    }).join(',');
+  }
+
+  function ensureSearchIndex() {
+    var sig = searchIndexSig();
+    if (state.searchIndex && state.searchIndex.sig === sig) return Promise.resolve(state.searchIndex);
+    var remote = sendToTab({ type: 'JC_GET_ALL_FULL' }).then(function (res) {
+      return (res && Array.isArray(res.entries)) ? res.entries : [];
+    }).catch(function () { return []; });
+    var local = state.localEntries.map(function (le) {
+      return { id: le.id, json: le.json || null, html: le.html || null };
+    });
+    return remote.then(function (list) {
+      var map = new Map();
+      var all = list.concat(local);
+      all.forEach(function (x) {
+        if (!x || !x.id) return;
+        var lower = '';
+        if (x.json) {
+          try { lower += JSON.stringify(x.json).toLowerCase(); } catch (e) {}
+        }
+        if (x.html) lower += '\n' + String(x.html).toLowerCase();
+        map.set(x.id, { json: x.json || null, html: x.html || null, lower: lower });
+      });
+      var idx = { sig: sig, map: map };
+      state.searchIndex = idx;
+      return idx;
+    });
+  }
+
+  function computeContentHits(q) {
+    var hits = new Map();
+    var terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length || !state.searchIndex) return hits;
+    var map = state.searchIndex.map;
+    state.entries.forEach(function (e) {
+      var item = map.get(e.id);
+      if (!item || !item.lower) return;
+      if (!terms.every(function (t) { return item.lower.indexOf(t) !== -1; })) return;
+      var cur = { json: item.json, html: item.html, tables: e.tables || [] };
+      var rowsHit = 0;
+      var tablesHit = [];
+      (e.tables || []).forEach(function (tb) {
+        if (!tb || !tb.rows) return;
+        var view = tableView(cur, tb.path);
+        if (!view.columns.length) return;
+        var matched = filterRowsByTerms(view.columns, view.rows, q).length;
+        if (matched > 0) {
+          rowsHit += matched;
+          tablesHit.push({ path: tb.path, rows: matched });
+        }
+      });
+      if (!tablesHit.length && (!e.tables || !e.tables.length || rowsHit === 0)) {
+        var firstPath = e.tables && e.tables[0] ? e.tables[0].path : '$';
+        tablesHit.push({ path: firstPath, rows: 0 });
+      }
+      hits.set(e.id, { rows: rowsHit, tables: tablesHit });
+    });
+    return hits;
+  }
+
+  function clearContentSearch() {
+    clearTimeout(state.searchTimer);
+    state.searchSeq++;
+    state.contentSearching = false;
+    if (state.contentHits.size) {
+      state.contentHits = new Map();
+      renderList(true);
+    }
+  }
+
+  function runContentSearchNow() {
+    var q = state.filter.trim();
+    var seq = ++state.searchSeq;
+    if (q.length < 2) {
+      state.contentSearching = false;
+      if (state.contentHits.size) state.contentHits = new Map();
+      renderList(true);
+      return;
+    }
+    if (!state.connected && !state.localEntries.length) {
+      state.contentSearching = false;
+      renderList(true);
+      return;
+    }
+    state.contentSearching = true;
+    var itemsBefore = state.contentHits.size;
+    if (itemsBefore) state.contentHits = new Map();
+    renderList(true);
+    ensureSearchIndex().then(function (idx) {
+      if (seq !== state.searchSeq) return;
+      if (String(state.filter).trim() !== q) return;
+      state.contentHits = computeContentHits(q);
+      state.contentSearching = false;
+      // 当前打开的接口正好被内容命中（且 URL 没命中）：自动把关键词填进行筛选，立刻看到命中行
+      var meta = state.currentId ? findEntry(state.currentId) : null;
+      if (meta && state.current && state.contentHits.has(meta.id) && !matchesFilter(meta, q.toLowerCase())) {
+        var cfg = currentConfig();
+        if (cfg && cfg.rowFilter !== q) {
+          cfg.rowFilter = q;
+          if ($('rowFilterInput')) $('rowFilterInput').value = q;
+          renderPreview();
+        }
+      }
+      renderList(true);
+    }).catch(function () {
+      if (seq !== state.searchSeq) return;
+      state.contentSearching = false;
+      renderList(true);
+    });
+  }
+
+  function scheduleContentSearch(delay) {
+    clearTimeout(state.searchTimer);
+    var q = String(state.filter || '').trim();
+    if (q.length < 2) {
+      state.searchSeq++;
+      state.contentSearching = false;
+      if (state.contentHits.size) {
+        state.contentHits = new Map();
+        renderList(true);
+      }
+      return;
+    }
+    state.contentSearching = true;
+    state.searchTimer = setTimeout(runContentSearchNow, delay == null ? 220 : delay);
+  }
+
+  /* 从结果搜索点开的接口：把关键词填进「筛选行」，高亮命中行（不写入记忆配置） */
+  function applyContentSearchFilter(id) {
+    var q = state.filter.trim();
+    if (q.length < 2) return;
+    var meta = findEntry(id);
+    if (!meta) return;
+    if (matchesFilter(meta, q.toLowerCase())) return;
+    if (!state.contentHits || !state.contentHits.has(id)) return;
+    var cfg = currentConfig();
+    if (cfg && cfg.rowFilter !== q) cfg.rowFilter = q;
   }
 
   function updateActiveHighlight() {
@@ -1194,6 +1742,48 @@
     return new Set(saved && Array.isArray(saved.emptyShown) ? saved.emptyShown : []);
   }
 
+  function normalizeConds(list) {
+    if (!Array.isArray(list)) return [];
+    var validOps = {};
+    COND_OPS.forEach(function (o) { validOps[o[0]] = 1; });
+    var out = [];
+    list.forEach(function (c) {
+      if (!c || typeof c !== 'object') return;
+      var col = c.col == null ? '' : String(c.col);
+      if (!col) return;
+      var op = validOps[c.op] ? c.op : 'contains';
+      out.push({ col: col, op: op, val: c.val == null ? '' : String(c.val) });
+    });
+    return out;
+  }
+
+  function defaultDedupe() {
+    return { key: '', keep: 'first' };
+  }
+
+  function normalizeDedupe(saved) {
+    if (saved && typeof saved === 'object' && saved.key) {
+      return { key: String(saved.key), keep: saved.keep === 'last' ? 'last' : 'first' };
+    }
+    return defaultDedupe();
+  }
+
+  /* 从字段记忆（profile）还原一份 cfg，配置面板未打开时批量导出等场景复用 */
+  function cfgFromSaved(saved) {
+    return {
+      path: saved.path || '$',
+      hidden: new Set(Array.isArray(saved.hidden) ? saved.hidden : []),
+      rowFilter: saved.rowFilter ? String(saved.rowFilter) : '',
+      emptyShown: emptyShownSet(saved),
+      sort: saved.sort && saved.sort.key ? { key: saved.sort.key, dir: saved.sort.dir === 'desc' ? 'desc' : 'asc' } : null,
+      renames: saved.renames && typeof saved.renames === 'object' ? Object.assign({}, saved.renames) : {},
+      order: Array.isArray(saved.order) ? saved.order.slice() : null,
+      widths: saved.widths && typeof saved.widths === 'object' ? Object.assign({}, saved.widths) : {},
+      conds: normalizeConds(saved.conds),
+      dedupe: normalizeDedupe(saved.dedupe)
+    };
+  }
+
   function ensureConfig() {
     var cur = state.current;
     if (!cur) return null;
@@ -1202,16 +1792,21 @@
     if (!cfg) {
       var meta = findEntry(cur.id);
       var saved = meta ? state.prefs.profiles[profileKey(meta.url)] : null;
-      cfg = {
-        path: saved && saved.path ? saved.path : tables[0] ? tables[0].path : '$',
-        hidden: new Set(saved && Array.isArray(saved.hidden) ? saved.hidden : []),
-        rowFilter: saved && saved.rowFilter ? String(saved.rowFilter) : '',
-        emptyShown: emptyShownSet(saved),
-        sort: saved && saved.sort && saved.sort.key ? { key: saved.sort.key, dir: saved.sort.dir === 'desc' ? 'desc' : 'asc' } : null,
-        renames: saved && saved.renames && typeof saved.renames === 'object' ? Object.assign({}, saved.renames) : {},
-        order: saved && Array.isArray(saved.order) ? saved.order.slice() : null,
-        widths: saved && saved.widths && typeof saved.widths === 'object' ? Object.assign({}, saved.widths) : {}
+      cfg = saved && typeof saved === 'object' ? cfgFromSaved(saved) : {
+        path: tables[0] ? tables[0].path : '$',
+        hidden: new Set(),
+        rowFilter: '',
+        emptyShown: new Set(),
+        sort: null,
+        renames: {},
+        order: null,
+        widths: {},
+        conds: [],
+        dedupe: defaultDedupe()
       };
+      if (!Array.isArray(cfg.conds)) cfg.conds = [];
+      if (!cfg.dedupe) cfg.dedupe = defaultDedupe();
+      if (saved && !saved.path && tables[0]) cfg.path = tables[0].path;
       /* 翻页合并条目：数据表根路径变成 $，沿用原接口保存的选表 / 列设置与行筛选 */
       if (saved && saved.path && !tables.some(function (t) {
         return t.path === cfg.path;
@@ -1238,6 +1833,8 @@
       cfg.renames = {};
       cfg.order = null;
       cfg.widths = {};
+      cfg.conds = [];
+      cfg.dedupe = defaultDedupe();
     }
     return cfg;
   }
@@ -1357,6 +1954,101 @@
     });
   }
 
+  /* 列条件筛选（1.18）：按列 + 操作符 + 值过滤，多条条件同时满足 */
+  function condOpLabel(op) {
+    for (var i = 0; i < COND_OPS.length; i++) {
+      if (COND_OPS[i][0] === op) return COND_OPS[i][1];
+    }
+    return op;
+  }
+
+  function condNeedsValue(op) {
+    return op !== 'empty' && op !== 'notempty';
+  }
+
+  function condNum(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : null;
+    var s = v === null || v === undefined ? '' : String(v).trim();
+    if (s === '' || !isFinite(Number(s))) return null;
+    return Number(s);
+  }
+
+  function cmpCondValues(a, b) {
+    var na = condNum(a);
+    var nb = condNum(b);
+    if (na !== null && nb !== null) return na - nb;
+    return String(a === null || a === undefined ? '' : a).localeCompare(String(b === null || b === undefined ? '' : b), 'zh-CN', { numeric: true, sensitivity: 'base' });
+  }
+
+  function matchCondition(v, cond) {
+    var op = cond.op || 'contains';
+    var val = cond.val === null || cond.val === undefined ? '' : String(cond.val);
+    if (op === 'empty') return isEmptyValue(v);
+    if (op === 'notempty') return !isEmptyValue(v);
+    var text = rowCellText(v).trim();
+    var lower = text.toLowerCase();
+    var q = val.trim().toLowerCase();
+    if (op === 'contains') return q === '' ? true : lower.indexOf(q) !== -1;
+    if (op === 'notcontains') return q === '' ? true : lower.indexOf(q) === -1;
+    if (op === 'eq') return lower === q;
+    if (op === 'neq') return lower !== q;
+    if (q === '') return true;
+    var c = cmpCondValues(v, val);
+    if (op === 'gt') return c > 0;
+    if (op === 'gte') return c >= 0;
+    if (op === 'lt') return c < 0;
+    if (op === 'lte') return c <= 0;
+    return true;
+  }
+
+  function activeCondList(cfg, keys) {
+    if (!cfg || !Array.isArray(cfg.conds)) return [];
+    return cfg.conds.filter(function (c) {
+      return c && c.col && keys.indexOf(c.col) !== -1;
+    });
+  }
+
+  function applyConditions(columns, keys, rows, conds) {
+    if (!Array.isArray(conds) || !conds.length) return rows;
+    return rows.filter(function (row) {
+      return conds.every(function (c) {
+        var i = keys.indexOf(c.col);
+        return matchCondition(row[i], c);
+      });
+    });
+  }
+
+  /* 主键去重：按某列值判重（空值不参与去重，全部保留），保留首条或末条 */
+  function applyDedupe(keys, rows, dedupe) {
+    if (!dedupe || !dedupe.key) return { rows: rows, removed: 0 };
+    var ki = keys.indexOf(dedupe.key);
+    if (ki === -1) return { rows: rows, removed: 0 };
+    var keepLast = dedupe.keep === 'last';
+    var seen = new Set();
+    var kept = [];
+    if (!keepLast) {
+      rows.forEach(function (r) {
+        var k = rowCellText(r[ki]);
+        if (k === '') { kept.push(r); return; }
+        if (seen.has(k)) return;
+        seen.add(k);
+        kept.push(r);
+      });
+    } else {
+      var drop = new Set();
+      for (var i = rows.length - 1; i >= 0; i--) {
+        var k = rowCellText(rows[i][ki]);
+        if (k === '') continue;
+        if (seen.has(k)) drop.add(i);
+        else seen.add(k);
+      }
+      rows.forEach(function (r, idx) {
+        if (!drop.has(idx)) kept.push(r);
+      });
+    }
+    return { rows: kept, removed: rows.length - kept.length };
+  }
+
   function compareCells(a, b) {
     var ea = isEmptyValue(a);
     var eb = isEmptyValue(b);
@@ -1398,6 +2090,11 @@
       return indices.map(function (i) { return r[i]; });
     });
     rows = filterRowsByTerms(cols, rows, cfg.rowFilter);
+    var condActive = activeCondList(cfg, keys);
+    if (condActive.length) rows = applyConditions(cols, keys, rows, condActive);
+    var filteredCount = rows.length;
+    var ded = applyDedupe(keys, rows, cfg.dedupe);
+    rows = ded.rows;
     if (cfg.sort && cfg.sort.key) {
       var si = keys.indexOf(cfg.sort.key);
       if (si !== -1) {
@@ -1407,7 +2104,31 @@
         });
       }
     }
-    return { columns: cols, keys: keys, rows: rows };
+    return {
+      columns: cols,
+      keys: keys,
+      rows: rows,
+      stats: {
+        total: view.rows.length,
+        filtered: filteredCount,
+        dedupeRemoved: ded.removed,
+        condCount: condActive.length,
+        hasDedupe: !!(cfg.dedupe && cfg.dedupe.key && keys.indexOf(cfg.dedupe.key) !== -1)
+      }
+    };
+  }
+
+  /* 预览区计数文案：筛选后 / 去重后 / 共 N 行（各状态可叠加） */
+  function previewCountText(cfg, t, totalRows) {
+    var st = t && t.stats ? t.stats : { filtered: t ? t.rows.length : 0, dedupeRemoved: 0, condCount: 0, hasDedupe: false };
+    var filtered = !!(cfg && String(cfg.rowFilter || '').trim()) || st.condCount > 0;
+    var txt = filtered
+      ? '筛选后 ' + st.filtered.toLocaleString() + ' / ' + totalRows.toLocaleString() + ' 行'
+      : '共 ' + totalRows.toLocaleString() + ' 行';
+    if (st.hasDedupe) {
+      txt += ' · 去重后 ' + (t ? t.rows.length : 0).toLocaleString() + ' 行（去掉 ' + st.dedupeRemoved.toLocaleString() + ' 行）';
+    }
+    return { text: txt, filtering: filtered };
   }
 
   function visibleTable() {
@@ -1446,6 +2167,7 @@
       };
       state.currentMetaTime = local.time || 0;
       ensureConfig();
+      applyContentSearchFilter(id);
       computeView();
       renderDetail();
       return;
@@ -1479,6 +2201,7 @@
     state.current = { id: id, json: d.json || null, html: d.html || null, kind: d.kind || 'json', tables: d.tables || [], request: d.request || null };
     state.currentMetaTime = (findEntry(id) || {}).time || 0;
     ensureConfig();
+    applyContentSearchFilter(id);
     computeView();
     renderDetail();
   }
@@ -1661,7 +2384,110 @@
     });
 
     updateColCount();
+    renderAdvPanel();
     renderPreview();
+  }
+
+  /* 列条件筛选 / 主键去重面板（1.18）：只重建面板控件，不改动筛选状态 */
+  function renderAdvPanel() {
+    var btn = $('advFilterBtn');
+    var panel = $('advFilterPanel');
+    var cfg = currentConfig();
+    if (!btn || !panel) return;
+    var keys = state.view ? state.view.columns.slice() : [];
+    var aliases = (cfg && cfg.renames) || {};
+    var conds = (cfg && Array.isArray(cfg.conds)) ? cfg.conds : [];
+    var validConds = cfg ? activeCondList(cfg, keys) : [];
+    var dedupe = (cfg && cfg.dedupe) || defaultDedupe();
+    var hasDedupe = !!(dedupe.key && keys.indexOf(dedupe.key) !== -1);
+    var totalActive = validConds.length + (hasDedupe ? 1 : 0);
+    btn.textContent = '条件 / 去重' + (totalActive ? '（' + totalActive + '）' : '');
+    btn.classList.toggle('active', state.advOpen || totalActive > 0);
+    btn.setAttribute('aria-expanded', state.advOpen ? 'true' : 'false');
+    panel.hidden = !state.advOpen;
+    if (!state.advOpen) return;
+    if (!cfg) {
+      panel.hidden = true;
+      return;
+    }
+
+    /* 列条件 */
+    var listBox = $('condList');
+    listBox.textContent = '';
+    $('condHint').textContent = !keys.length
+      ? ''
+      : (conds.length ? '已启用 ' + validConds.length + ' 条条件（同时满足）' : '可叠加多条，和关键词筛选同时生效');
+    if (!keys.length) {
+      listBox.appendChild(el('div', 'cond-empty', '当前没有可筛选的列'));
+    } else if (!conds.length) {
+      listBox.appendChild(el('div', 'cond-empty', '还没有条件：点「＋ 添加条件」按列筛选，如 金额 大于 1000、状态 包含 正常、备注 不为空；只影响预览与导出，不改原始数据。'));
+    }
+    conds.forEach(function (cond, idx) {
+      var row = el('div', 'cond-row');
+      row.dataset.idx = String(idx);
+      var colSel = el('select', 'adv-select cond-col');
+      colSel.title = '选择要筛选的列';
+      var colItems = keys.map(function (k) {
+        return { value: k, label: aliases[k] ? aliases[k] + '（' + k + '）' : k };
+      });
+      if (cond.col && keys.indexOf(cond.col) === -1) colItems.push({ value: cond.col, label: cond.col + '（当前表无此列）' });
+      fillSelectOptions(colSel, colItems, cond.col || keys[0] || '');
+      colSel.addEventListener('change', function () {
+        cond.col = colSel.value;
+        renderAdvPanel();
+        renderPreview();
+        persistConfig();
+      });
+      var opSel = el('select', 'adv-select cond-op');
+      opSel.title = '选择判断方式';
+      fillSelectOptions(opSel, COND_OPS.map(function (o) { return { value: o[0], label: o[1] }; }), cond.op || 'contains');
+      opSel.addEventListener('change', function () {
+        cond.op = opSel.value;
+        renderAdvPanel();
+        renderPreview();
+        persistConfig();
+      });
+      var valInput = el('input', 'cond-val');
+      valInput.type = 'text';
+      valInput.placeholder = condNeedsValue(cond.op || 'contains') ? '输入比较值，如 1000 / 华北 / 正常' : '此条件不需要填值';
+      valInput.value = cond.val || '';
+      valInput.disabled = !condNeedsValue(cond.op || 'contains');
+      valInput.setAttribute('aria-label', '条件比较值');
+      valInput.addEventListener('input', function () {
+        cond.val = valInput.value;
+        renderPreview();
+        persistConfig();
+      });
+      var del = el('button', 'cond-del', '×');
+      del.type = 'button';
+      del.title = '删除这条条件';
+      del.setAttribute('aria-label', '删除条件');
+      del.addEventListener('click', function () {
+        cfg.conds.splice(idx, 1);
+        renderAdvPanel();
+        renderPreview();
+        persistConfig();
+      });
+      row.appendChild(colSel);
+      row.appendChild(opSel);
+      row.appendChild(valInput);
+      row.appendChild(del);
+      listBox.appendChild(row);
+    });
+
+    /* 主键去重 */
+    var keySel = $('dedupeKeySel');
+    var keyItems = [{ value: '', label: '不去重' }];
+    keys.forEach(function (k) {
+      keyItems.push({ value: k, label: aliases[k] ? aliases[k] + '（' + k + '）' : k });
+    });
+    if (dedupe.key && keys.indexOf(dedupe.key) === -1) keyItems.push({ value: dedupe.key, label: dedupe.key + '（当前表无此列）' });
+    fillSelectOptions(keySel, keyItems, hasDedupe ? dedupe.key : '');
+    $('dedupeKeepSel').value = dedupe.keep === 'last' ? 'last' : 'first';
+    $('dedupeKeepSel').disabled = !hasDedupe;
+    $('dedupeHint').textContent = hasDedupe
+      ? '按「' + (aliases[dedupe.key] || dedupe.key) + '」判重，相同值只保留' + (dedupe.keep === 'last' ? '最后' : '最先') + '一条（空值不去重）'
+      : '按某一列判断重复（空值不去重），只影响预览与导出';
   }
 
   function updateColCount() {
@@ -1685,7 +2511,8 @@
     var totalRows = state.view ? state.view.rows.length : 0;
 
     var cfg = currentConfig();
-    var filtering = !!(cfg && String(cfg.rowFilter || '').trim());
+    var countInfo = previewCountText(cfg, t, totalRows);
+    var filtering = countInfo.filtering;
     var flatSuffix = state.flatten
       ? ' · 已全部展开' + (state.flattenInfo && state.flattenInfo.truncated ? '（超过 ' + FLAT.MAX_FLATTEN_ROWS + ' 行已截断）' : '')
       : '';
@@ -1695,8 +2522,8 @@
         ? '当前数据表没有数据行'
         : !t.columns.length
           ? '没有可显示的列（请至少保留一列）'
-          : '没有匹配行筛选条件的数据';
-      $('previewMeta').textContent = (filtering && totalRows > 0 ? '筛选后 0 / ' + totalRows.toLocaleString() + ' 行' : '') + flatSuffix;
+          : '没有匹配筛选条件的数据（请调整关键词、列条件或去重设置）';
+      $('previewMeta').textContent = (totalRows > 0 && t.columns.length ? countInfo.text : '') + flatSuffix;
       return;
     }
     empty.hidden = true;
@@ -1773,9 +2600,7 @@
     }
     table.appendChild(tbody);
 
-    var countText = filtering
-      ? '筛选后 ' + t.rows.length.toLocaleString() + ' / ' + totalRows.toLocaleString() + ' 行'
-      : '共 ' + totalRows.toLocaleString() + ' 行';
+    var countText = countInfo.text;
     $('previewMeta').textContent = (t.rows.length > PREVIEW_ROWS
       ? '预览前 ' + PREVIEW_ROWS + ' 行 · ' + countText
       : countText) + flatSuffix;
@@ -2382,18 +3207,7 @@
           var cfg = state.configs.get(id);
           if (!cfg) {
             var saved = state.prefs.profiles[profileKey(meta.url)];
-            if (saved) {
-              cfg = {
-                path: saved.path || '$',
-                hidden: new Set(Array.isArray(saved.hidden) ? saved.hidden : []),
-                rowFilter: saved.rowFilter ? String(saved.rowFilter) : '',
-                emptyShown: emptyShownSet(saved),
-                sort: saved.sort || null,
-                renames: saved.renames && typeof saved.renames === 'object' ? saved.renames : {},
-                order: Array.isArray(saved.order) ? saved.order : null,
-                widths: saved.widths && typeof saved.widths === 'object' ? saved.widths : {}
-              };
-            }
+            if (saved && typeof saved === 'object') cfg = cfgFromSaved(saved);
           }
           var tables = d.tables || [];
           var hasPath = cfg && tables.some(function (x) {
@@ -4128,7 +4942,14 @@
 
   /* ---------------- 配置导出 / 导入 ---------------- */
   var CONFIG_FORMAT = 'apisheet-config';
-  var CONFIG_VERSION = 1;
+  var CONFIG_VERSION = 2;
+  var EXPORT_SCOPES = {
+    all: '全部配置',
+    fav: '仅收藏与站点分类',
+    memory: '仅字段记忆与抓取方案',
+    rules: '仅屏蔽接口与过滤规则',
+    prefs: '仅偏好开关与配色'
+  };
 
   function countKeys(o) {
     return o && typeof o === 'object' ? Object.keys(o).length : 0;
@@ -4154,26 +4975,40 @@
     return out;
   }
 
-  function buildConfigExport() {
+  /* 配置导出（v2）：可按范围只导出其中一类；旧版 v1 文件仍可导入 */
+  function buildConfigExport(scope) {
     var p = state.prefs;
+    var sc = EXPORT_SCOPES[scope] ? scope : 'all';
+    var all = sc === 'all';
+    var out = {};
+    if (all || sc === 'fav') {
+      out.favorites = p.favorites || {};
+      out.siteMeta = p.siteMeta || {};
+      out.siteCats = (p.siteCats || []).slice();
+    }
+    if (all || sc === 'memory') {
+      out.profiles = p.profiles || {};
+      out.plans = p.plans || {};
+    }
+    if (all || sc === 'rules') {
+      out.blocked = p.blocked || {};
+      out.filterRules = p.filterRules || {};
+    }
+    if (all || sc === 'prefs') {
+      out.dedupe = !!p.dedupe;
+      out.dedupeMode = p.dedupeMode === 'path' ? 'path' : 'url';
+      out.redact = p.redact !== false;
+      out.cookies = p.cookies !== false;
+      out.persist = !!p.persist;
+      out.theme = THEMES.indexOf(p.theme) !== -1 ? p.theme : DEFAULT_THEME;
+    }
     return {
       format: CONFIG_FORMAT,
       version: CONFIG_VERSION,
+      scope: sc,
       app: 'ApiSheet',
       exportedAt: new Date().toISOString(),
-      prefs: {
-        dedupe: !!p.dedupe,
-        dedupeMode: p.dedupeMode === 'path' ? 'path' : 'url',
-        redact: p.redact !== false,
-        cookies: p.cookies !== false,
-        persist: !!p.persist,
-        theme: THEMES.indexOf(p.theme) !== -1 ? p.theme : DEFAULT_THEME,
-        profiles: p.profiles || {},
-        plans: p.plans || {},
-        favorites: p.favorites || {},
-        blocked: p.blocked || {},
-        filterRules: p.filterRules || {}
-      }
+      prefs: out
     };
   }
 
@@ -4188,11 +5023,24 @@
   }
 
   function exportConfig() {
-    var data = buildConfigExport();
+    var sel = $('exportScope');
+    var scope = sel && EXPORT_SCOPES[sel.value] ? sel.value : 'all';
+    var data = buildConfigExport(scope);
     var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
-    downloadBlob(blob, 'apisheet-config-' + stamp() + '.json');
+    var fname = 'apisheet-config-' + (scope !== 'all' ? scope + '-' : '') + stamp() + '.json';
+    downloadBlob(blob, fname);
     var p = data.prefs;
-    toast('已导出配置：字段记忆 ' + countKeys(p.profiles) + ' · 抓取方案 ' + countKeys(p.plans) + ' · 收藏 ' + countKeys(p.favorites) + ' · 屏蔽 ' + countKeys(p.blocked));
+    if (scope === 'all') {
+      toast('已导出配置：字段记忆 ' + countKeys(p.profiles) + ' · 抓取方案 ' + countKeys(p.plans) + ' · 收藏 ' + countKeys(p.favorites) + ' · 站点分类 ' + countKeys(p.siteMeta) + ' · 屏蔽 ' + countKeys(p.blocked));
+    } else if (scope === 'fav') {
+      toast('已导出' + EXPORT_SCOPES.fav + '：收藏 ' + countKeys(p.favorites) + ' · 站点分类 ' + countKeys(p.siteMeta) + ' · 分类标签 ' + (p.siteCats || []).length);
+    } else if (scope === 'memory') {
+      toast('已导出' + EXPORT_SCOPES.memory + '：字段记忆 ' + countKeys(p.profiles) + ' · 抓取方案 ' + countKeys(p.plans));
+    } else if (scope === 'rules') {
+      toast('已导出' + EXPORT_SCOPES.rules + '：屏蔽 ' + countKeys(p.blocked) + ' · 站点规则 ' + countKeys(p.filterRules));
+    } else {
+      toast('已导出' + EXPORT_SCOPES.prefs);
+    }
   }
 
   async function importConfigFile(file) {
@@ -4220,16 +5068,23 @@
     var incFavs = cleanMap(src.favorites);
     var incBlocked = cleanMap(src.blocked);
     var incRules = cleanMap(src.filterRules);
+    var incSiteMeta = cleanMap(src.siteMeta);
+    var incSiteCats = Array.isArray(src.siteCats)
+      ? src.siteCats.filter(function (s) { return typeof s === 'string' && s.trim(); }).map(function (s) { return s.trim().slice(0, 12); })
+      : null;
+    if (incSiteCats && !incSiteCats.length) incSiteCats = null;
     var hasSwitch = typeof src.dedupe === 'boolean' || typeof src.redact === 'boolean' || typeof src.cookies === 'boolean' ||
       typeof src.persist === 'boolean' || src.dedupeMode === 'path' || src.dedupeMode === 'url' || THEMES.indexOf(src.theme) !== -1;
-    if (!countKeys(incProfiles) && !countKeys(incPlans) && !countKeys(incFavs) && !countKeys(incBlocked) && !countKeys(incRules) && !hasSwitch) {
+    if (!countKeys(incProfiles) && !countKeys(incPlans) && !countKeys(incFavs) && !countKeys(incBlocked) && !countKeys(incRules) &&
+      !countKeys(incSiteMeta) && !incSiteCats && !hasSwitch) {
       toast('配置文件里没有可导入的内容');
       return;
     }
     var when = data.exportedAt ? String(data.exportedAt).replace('T', ' ').slice(0, 16) : '';
     var msg = '导入配置' + (when ? '（导出于 ' + when + '）' : '') + '？\n\n' +
       '会合并：字段 / 选表记忆 ' + countKeys(incProfiles) + ' 个、抓取方案 ' + countKeys(incPlans) + ' 个、收藏 ' + countKeys(incFavs) +
-      ' 个、屏蔽接口 ' + countKeys(incBlocked) + ' 个、站点过滤规则 ' + countKeys(incRules) + ' 条' +
+      ' 个、站点分类 ' + (countKeys(incSiteMeta) + (incSiteCats ? incSiteCats.length : 0)) +
+      ' 项、屏蔽接口 ' + countKeys(incBlocked) + ' 个、站点过滤规则 ' + countKeys(incRules) + ' 条' +
       (hasSwitch ? '，并应用文件里的开关与配色' : '') + '。\n' +
       '同名接口以导入文件为准；当前已捕获的数据不受影响。';
     if (!window.confirm(msg)) return;
@@ -4240,6 +5095,13 @@
     p.favorites = mergeMap(p.favorites, incFavs);
     p.blocked = mergeMap(p.blocked, incBlocked);
     p.filterRules = mergeMap(p.filterRules, incRules);
+    if (countKeys(incSiteMeta)) p.siteMeta = mergeMap(p.siteMeta, incSiteMeta);
+    if (incSiteCats) {
+      if (!Array.isArray(p.siteCats)) p.siteCats = DEFAULT_SITE_CATS.slice();
+      incSiteCats.forEach(function (c) {
+        if (p.siteCats.indexOf(c) === -1) p.siteCats.push(c);
+      });
+    }
     if (typeof src.dedupe === 'boolean') p.dedupe = src.dedupe;
     if (src.dedupeMode === 'path' || src.dedupeMode === 'url') p.dedupeMode = src.dedupeMode;
     if (typeof src.redact === 'boolean') p.redact = src.redact;
@@ -4256,6 +5118,9 @@
     try { await sendToTab({ type: 'JC_SET_PERSIST', persist: !!p.persist }); } catch (e) {}
     state.configs.clear();
     renderBlockedList();
+    renderSiteCats();
+    renderSiteFilters();
+    renderSiteMgr();
     loadSiteRules();
     if (state.current) {
       ensureConfig();
@@ -4265,7 +5130,95 @@
     renderList(true);
     if (!$('replayPanel').hidden && !state.replayRunning) openReplayPanel();
     closeSettingsMenu();
-    toast('配置已导入：字段记忆 ' + countKeys(incProfiles) + ' · 抓取方案 ' + countKeys(incPlans) + ' · 收藏 ' + countKeys(incFavs) + ' · 屏蔽 ' + countKeys(incBlocked));
+    toast('配置已导入：字段记忆 ' + countKeys(incProfiles) + ' · 抓取方案 ' + countKeys(incPlans) + ' · 收藏 ' + countKeys(incFavs) + ' · 站点分类 ' + countKeys(incSiteMeta) + ' · 屏蔽 ' + countKeys(incBlocked));
+  }
+
+  /* ---------------- 列表 / 详情分隔条：上下、左右自由调整大小 ---------------- */
+  function isColumnLayout() {
+    var layout = document.querySelector('.layout');
+    if (!layout) return false;
+    try { return getComputedStyle(layout).flexDirection === 'column'; } catch (e) { return false; }
+  }
+
+  function clampNum(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function applyListSize() {
+    var layout = document.querySelector('.layout');
+    var pane = document.querySelector('.list-pane');
+    var sp = $('paneSplitter');
+    if (!layout || !pane) return;
+    var lay = state.prefs.layout || {};
+    var col = isColumnLayout();
+    if (col) {
+      pane.style.width = '';
+      if (lay.listH > 0) {
+        var maxH = Math.max(120, layout.clientHeight - 150);
+        var h = clampNum(lay.listH, 90, maxH);
+        pane.style.flex = '0 0 ' + Math.round(h) + 'px';
+        pane.style.height = Math.round(h) + 'px';
+      } else {
+        pane.style.flex = '';
+        pane.style.height = '';
+      }
+    } else {
+      pane.style.height = '';
+      if (lay.listW > 0) {
+        var maxW = Math.max(200, layout.clientWidth - 250);
+        var w = clampNum(lay.listW, 180, maxW);
+        pane.style.flex = '0 0 ' + Math.round(w) + 'px';
+        pane.style.width = Math.round(w) + 'px';
+      } else {
+        pane.style.flex = '';
+        pane.style.width = '';
+      }
+    }
+    if (sp) sp.setAttribute('aria-orientation', col ? 'horizontal' : 'vertical');
+  }
+
+  function initSplitter() {
+    var sp = $('paneSplitter');
+    var layout = document.querySelector('.layout');
+    if (!sp || !layout) return;
+    var drag = null;
+    sp.addEventListener('pointerdown', function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      ev.preventDefault();
+      var col = isColumnLayout();
+      var rect = layout.getBoundingClientRect();
+      drag = { col: col, left: rect.left, top: rect.top, w: rect.width, h: rect.height };
+      try { sp.setPointerCapture(ev.pointerId); } catch (e) {}
+      document.body.classList.add(col ? 'pane-resizing-col' : 'pane-resizing');
+      hideTip();
+    });
+    sp.addEventListener('pointermove', function (ev) {
+      if (!drag) return;
+      if (!state.prefs.layout) state.prefs.layout = {};
+      if (drag.col) {
+        state.prefs.layout.listH = Math.round(clampNum(ev.clientY - drag.top, 90, Math.max(120, drag.h - 150)));
+      } else {
+        state.prefs.layout.listW = Math.round(clampNum(ev.clientX - drag.left, 180, Math.max(200, drag.w - 250)));
+      }
+      applyListSize();
+    });
+    var endDrag = function (ev) {
+      if (!drag) return;
+      drag = null;
+      document.body.classList.remove('pane-resizing', 'pane-resizing-col');
+      try { if (ev && ev.pointerId != null) sp.releasePointerCapture(ev.pointerId); } catch (e) {}
+      savePrefs(true);
+    };
+    sp.addEventListener('pointerup', endDrag);
+    sp.addEventListener('pointercancel', endDrag);
+    sp.addEventListener('dblclick', function () {
+      state.prefs.layout = {};
+      savePrefs(true);
+      applyListSize();
+      toast('已恢复默认大小');
+    });
+    window.addEventListener('resize', function () { applyListSize(); });
+    applyListSize();
   }
 
   /* ---------------- 事件 ---------------- */
@@ -4315,6 +5268,54 @@
       $('favBtn').textContent = isFavorite(groupKey(meta)) ? '取消收藏此接口' : '收藏此接口';
     });
 
+    /* 站点分类与标签弹窗（从「更多」菜单或分组上的分类/标签角标进入；设置里站点管理也可编辑） */
+    $('siteMetaBtn').addEventListener('click', function () {
+      var meta = state.currentId ? findEntry(state.currentId) : null;
+      if (!meta) {
+        toast('该记录已不存在');
+        return;
+      }
+      openSiteMeta(hostOf(meta.url));
+    });
+    $('smCloseBtn').addEventListener('click', closeSiteMeta);
+    $('smCancelBtn').addEventListener('click', closeSiteMeta);
+    $('smSaveBtn').addEventListener('click', saveSiteMeta);
+    $('smClearBtn').addEventListener('click', clearSiteMeta);
+    $('siteMetaOverlay').addEventListener('click', function (ev) {
+      if (ev.target === $('siteMetaOverlay')) closeSiteMeta();
+    });
+    /* 弹窗内点击不冒泡到 document，避免把「设置」菜单一起关掉 */
+    $('siteMetaModal').addEventListener('click', function (ev) {
+      ev.stopPropagation();
+    });
+    $('smTags').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveSiteMeta();
+      }
+    });
+
+    /* 左侧按站点分类 / 标签筛选 */
+    $('siteCatFilter').addEventListener('change', function (ev) {
+      state.catFilter = ev.target.value || '';
+      renderSiteFilters();
+      renderList(false);
+    });
+    $('siteTagFilter').addEventListener('change', function (ev) {
+      state.tagFilter = ev.target.value || '';
+      renderSiteFilters();
+      renderList(false);
+    });
+
+    /* 设置 → 站点分类与标签：增删分类 */
+    $('siteCatAddBtn').addEventListener('click', addSiteCat);
+    $('siteCatAddInput').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        addSiteCat();
+      }
+    });
+
     /* 屏蔽当前接口（更多菜单） */
     $('blockBtn').addEventListener('click', function () {
       if (!state.currentId) return;
@@ -4329,6 +5330,7 @@
     /* 键盘快捷键：/ 聚焦搜索，Esc 关闭菜单 */
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
+        if (!$('siteMetaOverlay').hidden) { closeSiteMeta(); return; }
         if (!$('importOverlay').hidden) { closeImportModal(); return; }
         if (state.drill) { closeDrill(); return; }
         closeMenus();
@@ -4345,7 +5347,19 @@
 
     $('searchInput').addEventListener('input', function (ev) {
       state.filter = ev.target.value || '';
+      var q = state.filter.trim();
+      state.searchSeq++;
+      if (q.length < 2) {
+        clearTimeout(state.searchTimer);
+        state.contentSearching = false;
+        if (state.contentHits.size) state.contentHits = new Map();
+        renderList(false);
+        return;
+      }
+      state.contentHits = new Map();
+      state.contentSearching = true;
       renderList(false);
+      scheduleContentSearch(220);
     });
 
     $('pauseBtn').addEventListener('click', async function () {
@@ -4378,6 +5392,10 @@
       state.currentMetaTime = 0;
       state.dropped = 0;
       state.entriesSignature = '';
+      state.contentHits = new Map();
+      state.contentSearching = false;
+      state.searchIndex = null;
+      state.searchSeq++;
       renderAll();
       toast('已清空');
     });
@@ -4847,6 +5865,71 @@
       if (msg && msg.type === 'JC_LOCATE') applyLocate(msg);
     });
 
+    /* 列条件筛选 / 主键去重（1.18） */
+    $('advFilterBtn').addEventListener('click', function () {
+      state.advOpen = !state.advOpen;
+      renderAdvPanel();
+    });
+    $('condAddBtn').addEventListener('click', function () {
+      var cfg = currentConfig();
+      if (!cfg || !state.view || !state.view.columns.length) {
+        toast('当前没有可筛选的列');
+        return;
+      }
+      if (!Array.isArray(cfg.conds)) cfg.conds = [];
+      if (cfg.conds.length >= 12) {
+        toast('条件最多 12 条');
+        return;
+      }
+      var keys = state.view.columns;
+      var unused = keys.filter(function (k) {
+        return !cfg.conds.some(function (c) { return c.col === k; });
+      });
+      cfg.conds.push({ col: unused[0] || keys[0], op: 'contains', val: '' });
+      renderAdvPanel();
+      renderPreview();
+      persistConfig();
+      var inputs = document.querySelectorAll('#condList .cond-val');
+      var last = inputs[inputs.length - 1];
+      if (last && !last.disabled) { try { last.focus(); } catch (e) {} }
+    });
+    $('condClearBtn').addEventListener('click', function () {
+      var cfg = currentConfig();
+      if (!cfg || !cfg.conds || !cfg.conds.length) return;
+      cfg.conds = [];
+      renderAdvPanel();
+      renderPreview();
+      persistConfig();
+      toast('已清空列条件');
+    });
+    $('dedupeKeySel').addEventListener('change', function (ev) {
+      var cfg = currentConfig();
+      if (!cfg) return;
+      var key = ev.target.value || '';
+      cfg.dedupe = { key: key, keep: $('dedupeKeepSel').value === 'last' ? 'last' : 'first' };
+      renderAdvPanel();
+      renderPreview();
+      persistConfig();
+      toast(key ? '已按「' + key + '」去重：相同值只保留' + (cfg.dedupe.keep === 'last' ? '最后' : '最先') + '一条' : '已关闭主键去重');
+    });
+    $('dedupeKeepSel').addEventListener('change', function (ev) {
+      var cfg = currentConfig();
+      if (!cfg || !cfg.dedupe || !cfg.dedupe.key) return;
+      cfg.dedupe.keep = ev.target.value === 'last' ? 'last' : 'first';
+      renderAdvPanel();
+      renderPreview();
+      persistConfig();
+    });
+    $('dedupeClearBtn').addEventListener('click', function () {
+      var cfg = currentConfig();
+      if (!cfg) return;
+      cfg.dedupe = defaultDedupe();
+      renderAdvPanel();
+      renderPreview();
+      persistConfig();
+      toast('已关闭主键去重');
+    });
+
     $('rowFilterInput').addEventListener('input', function (ev) {
       var cfg = currentConfig();
       if (!cfg) return;
@@ -4879,7 +5962,11 @@
       var opening = $('settingsMenu').hidden;
       $('settingsMenu').hidden = !opening;
       $('settingsBtn').setAttribute('aria-expanded', opening ? 'true' : 'false');
-      if (opening) renderBlockedList();
+      if (opening) {
+        renderBlockedList();
+        renderSiteCats();
+        renderSiteMgr();
+      }
     });
     $('settingsMenu').addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -4917,12 +6004,18 @@
     });
 
     $('resetFavoritesBtn').addEventListener('click', function () {
-      if (!window.confirm('清除全部接口收藏？捕获的数据不会删除。')) return;
+      if (!window.confirm('清除全部接口收藏，以及站点的分类与标签？捕获的数据不会删除。')) return;
       state.prefs.favorites = {};
+      state.prefs.siteMeta = {};
+      state.catFilter = '';
+      state.tagFilter = '';
       savePrefs(true);
+      renderSiteFilters();
+      renderSiteMgr();
       renderList(true);
+      if (state.current) renderDetail();
       closeSettings();
-      toast('已清除全部接口收藏');
+      toast('已清除全部接口收藏与站点分类');
     });
 
     $('resetPrefsBtn').addEventListener('click', function () {
@@ -4957,6 +6050,8 @@
       cfg.renames = {};
       cfg.order = null;
       cfg.widths = {};
+      cfg.conds = [];
+      cfg.dedupe = defaultDedupe();
       state.flatten = false;
       state.flattenInfo = null;
       computeView();

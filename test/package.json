@@ -15,7 +15,8 @@
     "e2e:flatten": "node e2e-flatten.mjs",
     "e2e:v114": "node e2e-v114.mjs",
     "e2e:v115": "node e2e-v115.mjs",
-    "e2e:v116": "node e2e-v116.mjs"
+    "e2e:v116": "node e2e-v116.mjs",
+    "e2e:v117": "node e2e-v117.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"

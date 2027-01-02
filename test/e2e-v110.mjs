@@ -246,10 +246,11 @@ try {
   const exported = JSON.parse(readFileSync(cfgPath, 'utf8'));
   const exportToast = await popup.textContent('#toast');
   const p = exported.prefs || {};
-  check('导出配置得到 apisheet-config JSON（含字段记忆 / 抓取方案 / 收藏）',
-    exported.format === 'apisheet-config' && exported.version === 1 && !!p.profiles && Object.keys(p.profiles).some((k) => k.endsWith('/api/paged.json')) &&
+  check('导出配置得到 apisheet-config JSON（v2，含字段记忆 / 抓取方案 / 收藏 / 站点分类）',
+    exported.format === 'apisheet-config' && exported.version === 2 && exported.scope === 'all' && !!p.profiles && Object.keys(p.profiles).some((k) => k.endsWith('/api/paged.json')) &&
     !!p.plans && Object.keys(p.plans).some((k) => k.endsWith('/api/paged.json')) &&
     !!p.favorites && Object.keys(p.favorites).some((k) => k.includes('/api/paged.json')) &&
+    !!p.siteMeta && Array.isArray(p.siteCats) &&
     exportToast.includes('已导出配置') && dl.suggestedFilename().endsWith('.json'),
     JSON.stringify({ file: dl.suggestedFilename(), toast: exportToast, keys: Object.keys(p) }));
 

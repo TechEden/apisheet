@@ -145,8 +145,8 @@ try {
     guideInfo.url.includes('/src/guide.html') && guideInfo.title.includes('ApiSheet 使用说明') &&
     guideInfo.h1.includes('ApiSheet 使用说明') && guideInfo.version === 'v' + version && settingsClosed,
     JSON.stringify({ url: guideInfo.url, version: guideInfo.version, expect: 'v' + version }));
-  check('说明页内容齐全：8 个章节、目录锚点全部有效、5 步上手、10 条常见问题、权限与 FAQ 关键词',
-    guideInfo.sections === 8 && guideInfo.toc === 8 && guideInfo.tocOk && guideInfo.steps === 5 &&
+  check('说明页内容齐全：9 个章节、目录锚点全部有效、5 步上手、10 条以上常见问题、权限与 FAQ 关键词',
+    guideInfo.sections === 9 && guideInfo.toc === 9 && guideInfo.tocOk && guideInfo.steps === 5 &&
     guideInfo.faq >= 10 && guideInfo.hasFaqKeywords,
     JSON.stringify({ sections: guideInfo.sections, toc: guideInfo.toc, steps: guideInfo.steps, faq: guideInfo.faq }));
   check('说明页图片正常加载、无脚本报错',
