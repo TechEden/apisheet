@@ -193,6 +193,22 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     return;
   }
 
+  /* iframe 子 frame 的捕获：经后台中继给该标签页顶层 frame 的内容脚本（不经过页面 window.postMessage） */
+  if (msg.type === 'JC_FRAME_CAPTURE') {
+    var relayTab = sender && sender.tab;
+    if (!relayTab || relayTab.id == null) return;
+    try {
+      var p = chrome.tabs.sendMessage(relayTab.id, {
+        type: 'JC_FRAME_CAPTURE',
+        captureType: msg.captureType,
+        payload: msg.payload,
+        frameUrl: msg.frameUrl || ''
+      }, { frameId: 0 }, function () { void chrome.runtime.lastError; });
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) {}
+    return;
+  }
+
   var tabId = sender && sender.tab && sender.tab.id != null ? sender.tab.id : null;
 
   if (msg.type === 'JC_PERSIST_PUT') {

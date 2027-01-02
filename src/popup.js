@@ -1628,12 +1628,25 @@
     }
   }
 
+  /* 清空搜索时移除所有接口上由结果搜索临时写入行筛选的关键词，恢复各接口自己的行筛选 */
+  function resetSearchTerms() {
+    var changed = false;
+    state.configs.forEach(function (cfg) {
+      if (cfg && cfg.searchTerm) {
+        cfg.searchTerm = '';
+        changed = true;
+      }
+    });
+    if (changed && state.current && $('detail') && !$('detail').hidden) renderDetail();
+  }
+
   function runContentSearchNow() {
     var q = state.filter.trim();
     var seq = ++state.searchSeq;
     if (q.length < 2) {
       state.contentSearching = false;
       if (state.contentHits.size) state.contentHits = new Map();
+      resetSearchTerms();
       renderList(true);
       return;
     }
@@ -1651,12 +1664,12 @@
       if (String(state.filter).trim() !== q) return;
       state.contentHits = computeContentHits(q);
       state.contentSearching = false;
-      // 当前打开的接口正好被内容命中（且 URL 没命中）：自动把关键词填进行筛选，立刻看到命中行
+      // 当前打开的接口正好被内容命中（且 URL 没命中）：自动把关键词填进行筛选，立刻看到命中行（临时，不写入记忆配置）
       var meta = state.currentId ? findEntry(state.currentId) : null;
       if (meta && state.current && state.contentHits.has(meta.id) && !matchesFilter(meta, q.toLowerCase())) {
         var cfg = currentConfig();
-        if (cfg && cfg.rowFilter !== q) {
-          cfg.rowFilter = q;
+        if (cfg && currentRowFilter(cfg) !== q) {
+          cfg.searchTerm = q;
           if ($('rowFilterInput')) $('rowFilterInput').value = q;
           renderPreview();
         }
@@ -1679,13 +1692,14 @@
         state.contentHits = new Map();
         renderList(true);
       }
+      resetSearchTerms();
       return;
     }
     state.contentSearching = true;
     state.searchTimer = setTimeout(runContentSearchNow, delay == null ? 220 : delay);
   }
 
-  /* 从结果搜索点开的接口：把关键词填进「筛选行」，高亮命中行（不写入记忆配置） */
+  /* 从结果搜索点开的接口：把关键词临时填进「筛选行」，高亮命中行（不写入记忆配置） */
   function applyContentSearchFilter(id) {
     var q = state.filter.trim();
     if (q.length < 2) return;
@@ -1694,7 +1708,7 @@
     if (matchesFilter(meta, q.toLowerCase())) return;
     if (!state.contentHits || !state.contentHits.has(id)) return;
     var cfg = currentConfig();
-    if (cfg && cfg.rowFilter !== q) cfg.rowFilter = q;
+    if (cfg && currentRowFilter(cfg) !== q) cfg.searchTerm = q;
   }
 
   function updateActiveHighlight() {
@@ -1829,6 +1843,7 @@
       cfg.path = tables[0] ? tables[0].path : '$';
       cfg.hidden = new Set();
       cfg.rowFilter = '';
+      cfg.searchTerm = '';
       cfg.emptyShown = new Set();
       cfg.sort = null;
       cfg.renames = {};
@@ -1955,6 +1970,18 @@
     });
   }
 
+  /* 重复关键词过滤（与 filterRowsByTerms 一致，供带原始行引用的筛选复用） */
+  function filterPairsByTerms(pairs, filter) {
+    var terms = String(filter || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length) return pairs;
+    return pairs.filter(function (p) {
+      var text = p.row.map(rowCellText).join(' ').toLowerCase();
+      return terms.every(function (term) {
+        return text.indexOf(term) !== -1;
+      });
+    });
+  }
+
   /* 列条件筛选（1.18）：按列 + 操作符 + 值过滤，多条条件同时满足 */
   function condOpLabel(op) {
     for (var i = 0; i < COND_OPS.length; i++) {
@@ -2009,45 +2036,43 @@
     });
   }
 
-  function applyConditions(columns, keys, rows, conds) {
-    if (!Array.isArray(conds) || !conds.length) return rows;
-    return rows.filter(function (row) {
-      return conds.every(function (c) {
-        var i = keys.indexOf(c.col);
-        return matchCondition(row[i], c);
-      });
-    });
-  }
-
-  /* 主键去重：按某列值判重（空值不参与去重，全部保留），保留首条或末条 */
-  function applyDedupe(keys, rows, dedupe) {
-    if (!dedupe || !dedupe.key) return { rows: rows, removed: 0 };
+  /* 主键去重：按某列值判重（空值不参与去重，全部保留），保留首条或末条；items 为 { raw, row } 结构 */
+  function applyDedupe(keys, items, dedupe) {
+    if (!dedupe || !dedupe.key) return { rows: items, removed: 0 };
     var ki = keys.indexOf(dedupe.key);
-    if (ki === -1) return { rows: rows, removed: 0 };
+    if (ki === -1) return { rows: items, removed: 0 };
     var keepLast = dedupe.keep === 'last';
     var seen = new Set();
     var kept = [];
+    var valOf = function (it) { return rowCellText(it.raw[ki]); };
     if (!keepLast) {
-      rows.forEach(function (r) {
-        var k = rowCellText(r[ki]);
-        if (k === '') { kept.push(r); return; }
+      items.forEach(function (it) {
+        var k = valOf(it);
+        if (k === '') { kept.push(it); return; }
         if (seen.has(k)) return;
         seen.add(k);
-        kept.push(r);
+        kept.push(it);
       });
     } else {
       var drop = new Set();
-      for (var i = rows.length - 1; i >= 0; i--) {
-        var k = rowCellText(rows[i][ki]);
-        if (k === '') continue;
-        if (seen.has(k)) drop.add(i);
-        else seen.add(k);
+      for (var i = items.length - 1; i >= 0; i--) {
+        var k2 = valOf(items[i]);
+        if (k2 === '') continue;
+        if (seen.has(k2)) drop.add(i);
+        else seen.add(k2);
       }
-      rows.forEach(function (r, idx) {
-        if (!drop.has(idx)) kept.push(r);
+      items.forEach(function (it, idx) {
+        if (!drop.has(idx)) kept.push(it);
       });
     }
-    return { rows: kept, removed: rows.length - kept.length };
+    return { rows: kept, removed: items.length - kept.length };
+  }
+
+  /* 当前生效的行筛选关键词：按结果搜索临时写入的 searchTerm 优先，不写入字段记忆 */
+  function currentRowFilter(cfg) {
+    if (!cfg) return '';
+    if (cfg.searchTerm) return String(cfg.searchTerm);
+    return cfg.rowFilter ? String(cfg.rowFilter) : '';
   }
 
   function compareCells(a, b) {
@@ -2065,12 +2090,13 @@
     return sa.localeCompare(sb, 'zh-CN', { numeric: true, sensitivity: 'base' });
   }
 
-  /* 按配置裁剪扁平表：隐藏列 → 列顺序 → 列重命名 → 行筛选 → 排序 */
+  /* 按配置裁剪扁平表：行筛选（可见列）→ 条件筛选 / 去重（原表全部列，隐藏列不失效）→ 列裁剪 → 排序 */
   function applyConfigToFlat(view, cfg) {
     if (!view || !cfg) return { columns: [], keys: [], rows: [] };
+    var allKeys = view.columns;
     var empty = emptyColumnNames(view);
     var indices = [];
-    view.columns.forEach(function (name, i) {
+    allKeys.forEach(function (name, i) {
       if (!isEffectivelyHidden(name, cfg, empty)) indices.push(i);
     });
     if (Array.isArray(cfg.order) && cfg.order.length) {
@@ -2078,24 +2104,31 @@
       cfg.order.forEach(function (k, i) { pos.set(k, i); });
       var fallback = 1e6;
       indices.sort(function (a, b) {
-        var pa = pos.has(view.columns[a]) ? pos.get(view.columns[a]) : fallback + a;
-        var pb = pos.has(view.columns[b]) ? pos.get(view.columns[b]) : fallback + b;
+        var pa = pos.has(allKeys[a]) ? pos.get(allKeys[a]) : fallback + a;
+        var pb = pos.has(allKeys[b]) ? pos.get(allKeys[b]) : fallback + b;
         return pa - pb;
       });
     }
-    var keys = indices.map(function (i) { return view.columns[i]; });
+    var keys = indices.map(function (i) { return allKeys[i]; });
     var cols = keys.map(function (k) {
       return cfg.renames && cfg.renames[k] ? String(cfg.renames[k]) : k;
     });
-    var rows = view.rows.map(function (r) {
-      return indices.map(function (i) { return r[i]; });
+    /* 保留原始行引用：行筛选只匹配可见列，条件与去重始终按原表全部列判断 */
+    var pairs = view.rows.map(function (r) {
+      return { raw: r, row: indices.map(function (i) { return r[i]; }) };
     });
-    rows = filterRowsByTerms(cols, rows, cfg.rowFilter);
-    var condActive = activeCondList(cfg, keys);
-    if (condActive.length) rows = applyConditions(cols, keys, rows, condActive);
-    var filteredCount = rows.length;
-    var ded = applyDedupe(keys, rows, cfg.dedupe);
-    rows = ded.rows;
+    pairs = filterPairsByTerms(pairs, currentRowFilter(cfg));
+    var condActive = activeCondList(cfg, allKeys);
+    if (condActive.length) {
+      pairs = pairs.filter(function (p) {
+        return condActive.every(function (c) {
+          return matchCondition(p.raw[allKeys.indexOf(c.col)], c);
+        });
+      });
+    }
+    var filteredCount = pairs.length;
+    var ded = applyDedupe(allKeys, pairs, cfg.dedupe);
+    var rows = ded.rows.map(function (p) { return p.row; });
     if (cfg.sort && cfg.sort.key) {
       var si = keys.indexOf(cfg.sort.key);
       if (si !== -1) {
@@ -2114,7 +2147,7 @@
         filtered: filteredCount,
         dedupeRemoved: ded.removed,
         condCount: condActive.length,
-        hasDedupe: !!(cfg.dedupe && cfg.dedupe.key && keys.indexOf(cfg.dedupe.key) !== -1)
+        hasDedupe: !!(cfg.dedupe && cfg.dedupe.key && allKeys.indexOf(cfg.dedupe.key) !== -1)
       }
     };
   }
@@ -2122,7 +2155,7 @@
   /* 预览区计数文案：筛选后 / 去重后 / 共 N 行（各状态可叠加） */
   function previewCountText(cfg, t, totalRows) {
     var st = t && t.stats ? t.stats : { filtered: t ? t.rows.length : 0, dedupeRemoved: 0, condCount: 0, hasDedupe: false };
-    var filtered = !!(cfg && String(cfg.rowFilter || '').trim()) || st.condCount > 0;
+    var filtered = !!(cfg && String(currentRowFilter(cfg) || '').trim()) || st.condCount > 0;
     var txt = filtered
       ? '筛选后 ' + st.filtered.toLocaleString() + ' / ' + totalRows.toLocaleString() + ' 行'
       : '共 ' + totalRows.toLocaleString() + ' 行';
@@ -2340,7 +2373,8 @@
       sel.appendChild(opt0);
     }
     sel.value = cfg.path;
-    if ($('rowFilterInput').value !== (cfg.rowFilter || '')) $('rowFilterInput').value = cfg.rowFilter || '';
+    var rfShown = currentRowFilter(cfg);
+    if ($('rowFilterInput').value !== rfShown) $('rowFilterInput').value = rfShown;
 
     /* 主表「全部展开」按钮：仅 JSON 数据表可用；展开后按钮变成「恢复原表」 */
     var fbtn = $('flattenBtn');
@@ -2861,6 +2895,7 @@
     }, 2000);
   }
 
+  /* 生成并压缩 xlsx：返回 { bytes, stats }（stats 记录超出 Excel 上限被截断的数量） */
   function generateWorkbook(sheets) {
     return new Promise(function (resolve, reject) {
       var settled = false;
@@ -2868,7 +2903,7 @@
         if (settled) return;
         settled = true;
         try {
-          resolve(XLSX.buildWorkbook(sheets));
+          resolve(XLSX.buildWorkbookWithStats(sheets));
         } catch (e) {
           reject(e);
         }
@@ -2902,7 +2937,7 @@
           return;
         }
         try {
-          resolve(new Uint8Array(data.buffer));
+          resolve({ bytes: new Uint8Array(data.buffer), stats: data.stats || null });
         } catch (e) {
           reject(e);
         }
@@ -2919,6 +2954,25 @@
         fallback();
       }
     });
+  }
+
+  /* 把 xlsx 截断统计转成提示文案；没有截断时返回空字符串 */
+  function xlsxTruncText(stats) {
+    if (!stats) return '';
+    var parts = [];
+    if (stats.sheetsTotal > stats.sheetsWritten) {
+      parts.push('工作表超出 255 个上限：仅导出前 ' + stats.sheetsWritten + ' 个（少 ' + (stats.sheetsTotal - stats.sheetsWritten) + ' 个）');
+    }
+    if (stats.rowsTotal > stats.rowsWritten) {
+      parts.push('行数超出 Excel 单表上限：仅写入前 ' + stats.rowsWritten.toLocaleString() + ' 行（少 ' + (stats.rowsTotal - stats.rowsWritten).toLocaleString() + ' 行）');
+    }
+    if (stats.colsTruncated > 0) {
+      parts.push('有 ' + stats.colsTruncated + ' 个工作表列数超出 16,384 列上限（超出列未写入）');
+    }
+    if (stats.cellsTruncated > 0) {
+      parts.push(stats.cellsTruncated.toLocaleString() + ' 个单元格内容超过 32,767 字符（已截断）');
+    }
+    return parts.join('；');
   }
 
   async function withBusy(btn, label, fn) {
@@ -2978,9 +3032,19 @@
     }
     var base = XLSX.suggestSheetName(meta.url);
     await withBusy($('exportXlsxBtn'), '正在后台生成并压缩 Excel…', async function () {
-      var bytes = await generateWorkbook([{ name: base, columns: t.columns, rows: t.rows }]);
-      downloadBlob(new Blob([bytes], { type: XLSX_MIME }), 'apisheet-' + safeFilePart(base) + '-' + stamp() + '.xlsx');
-      toast('已导出 Excel · ' + t.rows.length + ' 行 × ' + t.columns.length + ' 列');
+      var built = await generateWorkbook([{ name: base, columns: t.columns, rows: t.rows }]);
+      var warn = xlsxTruncText(built.stats);
+      if (warn && !window.confirm('导出内容超出 Excel 上限：\n' + warn + '\n\n是否继续导出已写入的部分？')) {
+        toast('已取消导出（内容超出 Excel 上限）');
+        return;
+      }
+      downloadBlob(new Blob([built.bytes], { type: XLSX_MIME }), 'apisheet-' + safeFilePart(base) + '-' + stamp() + '.xlsx');
+      var st = built.stats;
+      if (warn) {
+        toast('已导出 Excel：实际写入 ' + st.rowsWritten.toLocaleString() + ' 行 × ' + st.colsWritten + ' 列（部分内容超出上限未导出）');
+      } else {
+        toast('已导出 Excel · ' + t.rows.length + ' 行 × ' + t.columns.length + ' 列');
+      }
     });
   }
 
@@ -3059,6 +3123,7 @@
     if (cfg && state.current) {
       if (res.path) cfg.path = res.path;
       cfg.rowFilter = res.rowFilter || '';
+      cfg.searchTerm = '';
       computeView();
       renderDetail();
       persistConfig();
@@ -3241,9 +3306,19 @@
         toast(skipped ? '所选请求没有可导出的数据' : '请先勾选要导出的请求');
         return;
       }
-      var bytes = await generateWorkbook(sheets);
-      downloadBlob(new Blob([bytes], { type: XLSX_MIME }), 'apisheet-selected-' + sheets.length + '-' + stamp() + '.xlsx');
-      toast('已导出 ' + sheets.length + ' 个工作表' + (skipped ? '，跳过 ' + skipped + ' 个无数据的请求' : ''));
+      if (sheets.length > 255 && !window.confirm('已选 ' + sheets.length + ' 个可导出的接口，Excel 最多支持 255 个工作表，仅导出前 255 个，是否继续？')) {
+        toast('已取消导出（超出 255 个工作表上限）');
+        return;
+      }
+      var built = await generateWorkbook(sheets);
+      var warn = xlsxTruncText(built.stats);
+      if (warn && !window.confirm('导出内容超出 Excel 上限：\n' + warn + '\n\n是否继续导出已写入的部分？')) {
+        toast('已取消导出（内容超出 Excel 上限）');
+        return;
+      }
+      downloadBlob(new Blob([built.bytes], { type: XLSX_MIME }), 'apisheet-selected-' + built.stats.sheetsWritten + '-' + stamp() + '.xlsx');
+      toast('已导出 ' + built.stats.sheetsWritten + ' 个工作表 · ' + built.stats.rowsWritten.toLocaleString() + ' 行' +
+        (skipped ? '，跳过 ' + skipped + ' 个无数据的请求' : '') + (warn ? '（超出上限部分未导出）' : ''));
     });
   }
 
@@ -3265,7 +3340,9 @@
       return;
     }
     var redact = !!state.prefs.redact;
-    var har = HAR.build(full, { redact: redact, sanitize: SAN });
+    var ver = '';
+    try { ver = chrome.runtime.getManifest().version; } catch (e) {}
+    var har = HAR.build(full, { redact: redact, sanitize: SAN, version: ver });
     var blob = new Blob([JSON.stringify(har)], { type: 'application/json' });
     var host = safeFilePart(state.siteHost || 'capture');
     downloadBlob(blob, 'apisheet-' + host + '-' + stamp() + '.har');
@@ -5354,6 +5431,7 @@
         clearTimeout(state.searchTimer);
         state.contentSearching = false;
         if (state.contentHits.size) state.contentHits = new Map();
+        resetSearchTerms();
         renderList(false);
         return;
       }
@@ -5379,13 +5457,17 @@
         toast('当前没有可清空的数据');
         return;
       }
-      if (!window.confirm('清空当前页面已捕获的 ' + state.entries.length + ' 条数据？已导出的文件不受影响。')) return;
+      var localCount = (state.localEntries || []).length;
+      var msg = '清空当前页面已捕获的 ' + state.entries.length + ' 条数据？已导出的文件不受影响。';
+      if (localCount) msg = '清空当前页面已捕获的 ' + state.entries.length + ' 条数据（含重发合并 / HAR 导入的 ' + localCount + ' 条本地条目）？已导出的文件不受影响。';
+      if (!window.confirm(msg)) return;
       try {
         await sendToTab({ type: 'JC_CLEAR' });
       } catch (e) {
         /* 页面可能已刷新，直接清本地状态 */
       }
       state.entries = [];
+      state.localEntries = [];
       state.selectedIds.clear();
       state.currentId = null;
       state.current = null;
@@ -5527,6 +5609,9 @@
         if (/\.xlsx$/i.test(file.name || '')) {
           var parsed = await IMP.parseXlsx(buf);
           sheets = parsed.sheets || [];
+        } else if (/\.xls$/i.test(file.name || '')) {
+          toast('不支持旧版 .xls 格式：请在 Excel / WPS 中另存为 .xlsx 或 .csv 后再导入');
+          return;
         } else {
           var text = IMP.decodeText(buf);
           var pd = IMP.parseDelimited(text);
@@ -5934,6 +6019,8 @@
     $('rowFilterInput').addEventListener('input', function (ev) {
       var cfg = currentConfig();
       if (!cfg) return;
+      /* 用户手动改行筛选：退出结果搜索的临时筛选，按用户输入持久保存 */
+      cfg.searchTerm = '';
       cfg.rowFilter = ev.target.value || '';
       clearTimeout(state.rowFilterTimer);
       state.rowFilterTimer = setTimeout(function () {
@@ -6047,6 +6134,7 @@
       cfg.path = ev.target.value;
       cfg.hidden = new Set();
       cfg.rowFilter = '';
+      cfg.searchTerm = '';
       cfg.sort = null;
       cfg.renames = {};
       cfg.order = null;
@@ -6068,19 +6156,24 @@
       if (!cfg || !state.view) return;
       var key = chip.dataset.key;
       var empty = emptyColumnNames(state.view);
-      if (cfg.hidden.has(key)) {
+      var wasHidden = isEffectivelyHidden(key, cfg, empty);
+      if (wasHidden) {
         cfg.hidden.delete(key);
-        cfg.emptyShown.delete(key);
+        if (hideEmptyEnabled() && empty.has(key)) cfg.emptyShown.add(key);
       } else {
         var visibleCount = state.view.columns.filter(function (c) { return !isEffectivelyHidden(c, cfg, empty); }).length;
         if (visibleCount <= 1) {
           toast('至少保留一列');
           return;
         }
-        if (hideEmptyEnabled() && empty.has(key)) cfg.emptyShown.add(key);
-        else cfg.hidden.add(key);
+        if (hideEmptyEnabled() && empty.has(key)) {
+          if (cfg.emptyShown.has(key)) cfg.emptyShown.delete(key);
+          else cfg.hidden.add(key);
+        } else {
+          cfg.hidden.add(key);
+        }
       }
-      var on = !cfg.hidden.has(key);
+      var on = !isEffectivelyHidden(key, cfg, empty);
       chip.classList.toggle('on', on);
       chip.setAttribute('aria-pressed', on ? 'true' : 'false');
       chip.title = (on ? '点击隐藏列：' : '点击显示列：') + key;
@@ -6096,9 +6189,15 @@
     $('allColsBtn').addEventListener('click', function () {
       var cfg = currentConfig();
       if (!cfg || !state.view) return;
-      if (cfg.hidden.size === 0) return;
+      var empty = emptyColumnNames(state.view);
+      var anyHidden = state.view.columns.some(function (c) { return isEffectivelyHidden(c, cfg, empty); });
+      if (!anyHidden) {
+        toast('当前已是全选列');
+        return;
+      }
       cfg.hidden = new Set();
-      cfg.emptyShown = new Set();
+      /* 全选列：空列也强制显示 */
+      cfg.emptyShown = new Set(empty);
       renderDetail();
       persistConfig();
     });
@@ -6106,14 +6205,22 @@
     $('invertColsBtn').addEventListener('click', function () {
       var cfg = currentConfig();
       if (!cfg || !state.view || !state.view.columns.length) return;
-      if (cfg.hidden.size === 0) {
+      var cols = state.view.columns;
+      var empty = emptyColumnNames(state.view);
+      var anyHidden = cols.some(function (c) { return isEffectivelyHidden(c, cfg, empty); });
+      if (!anyHidden) {
         toast('当前已是全选列');
         return;
       }
-      cfg.hidden = new Set(state.view.columns.filter(function (c) {
-        return !cfg.hidden.has(c);
-      }));
-      if (cfg.hidden.size >= state.view.columns.length) cfg.hidden.delete(state.view.columns[0]);
+      var newHidden = new Set();
+      var newEmptyShown = new Set();
+      cols.forEach(function (c) {
+        if (isEffectivelyHidden(c, cfg, empty)) newEmptyShown.add(c); // 原隐藏 → 显示
+        else newHidden.add(c); // 原显示 → 隐藏
+      });
+      if (newHidden.size >= cols.length) newHidden.delete(cols[0]);
+      cfg.hidden = newHidden;
+      cfg.emptyShown = newEmptyShown;
       renderDetail();
       persistConfig();
     });

@@ -71,10 +71,19 @@ try {
   if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
   const extId = new URL(sw.url()).host;
 
-  /* 1. 跨域 iframe（不同端口 = 不同源） */
+  /* 1. 跨域 iframe（不同端口 = 不同源）；顶层页面脚本监听 message，确认不再收到子 frame 转发的 __jcForward */
   const page = context.pages()[0] || (await context.newPage());
+  await page.addInitScript(() => {
+    window.__jcForwardSeen = 0;
+    window.addEventListener('message', (e) => {
+      if (e.data && e.data.__jcForward) window.__jcForwardSeen++;
+    });
+  });
   await page.goto(serverA.url + '/test-iframe.html?frame=' + encodeURIComponent(serverB.url + '/test-frame.html'), { waitUntil: 'load' });
   await waitFrameLoaded(page);
+  const fwdSeen = await page.evaluate(() => window.__jcForwardSeen);
+  check('顶层页面脚本收不到子 frame 转发的捕获消息（改走后台中继，跨域 iframe 数据不经页面 postMessage 外泄）',
+    fwdSeen === 0, '__jcForward 收到 ' + fwdSeen + ' 条');
 
   const popup = await openPanel(context, extId, '/test-iframe.html');
   const listText = await popup.locator('#entryList').innerText();

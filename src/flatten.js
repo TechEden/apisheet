@@ -744,15 +744,26 @@
     return JSON.parse(chunks.join(''));
   }
 
+  /* 是否可能被 Excel / WPS 当成公式：= / @ 开头，或 + / - 开头但不是普通数字（如 -1+2、"=cmd|..."） */
+  function formulaRisk(s) {
+    if (!s) return false;
+    var first = s.charAt(0);
+    if (first === '=' || first === '@') return true;
+    if (first === '+' || first === '-') {
+      return !/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s.trim());
+    }
+    return first === '\t' || first === '\r';
+  }
+
   function csvCell(v, excelSafe) {
     if (v === null || v === undefined) return '';
     var s = typeof v === 'object' ? safeStringify(v) : String(v);
-    if (excelSafe && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (excelSafe && formulaRisk(s)) s = "'" + s;
     if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
 
-  /* CSV 带 BOM，默认对 = + - @ 开头的内容加前导单引号，避免被 Excel 当成公式 */
+  /* CSV 带 BOM，默认对可能被当成公式的内容加前导单引号（普通负数 / 正数保持不变） */
   function toCSV(columns, rows, opts) {
     var excelSafe = !opts || opts.excelSafe !== false;
     var lines = [columns.map(function (c) {
@@ -767,19 +778,21 @@
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
   }
 
-  function tsvCell(v) {
+  function tsvCell(v, excelSafe) {
     if (v === null || v === undefined) return '';
     var s = typeof v === 'object' ? safeStringify(v) : String(v);
+    if (excelSafe && formulaRisk(s)) s = "'" + s;
     return s.replace(/\t/g, ' ').replace(/\r\n|\r|\n/g, ' ');
   }
 
-  /* TSV 可直接粘贴进 Excel 自动分列；制表符与换行会替换成空格 */
-  function toTSV(columns, rows) {
-    var lines = [columns.map(tsvCell).join('\t')];
+  /* TSV 可直接粘贴进 Excel 自动分列；制表符与换行会替换成空格；默认对公式风险内容加前导单引号 */
+  function toTSV(columns, rows, opts) {
+    var excelSafe = !opts || opts.excelSafe !== false;
+    var lines = [columns.map(function (c) { return tsvCell(c, excelSafe); }).join('\t')];
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i];
       var cells = new Array(r.length);
-      for (var c = 0; c < r.length; c++) cells[c] = tsvCell(r[c]);
+      for (var c = 0; c < r.length; c++) cells[c] = tsvCell(r[c], excelSafe);
       lines.push(cells.join('\t'));
     }
     return lines.join('\n');

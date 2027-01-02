@@ -10,23 +10,26 @@
 
   /*
    * 子 frame（iframe）模式：不单独维护列表、不响应面板消息，
-   * 只把本 frame 里主世界钩到的响应原样转发给顶层 frame，由顶层统一解析、去重和展示。
+   * 只把本 frame 里主世界钩到的响应经后台中继给顶层 frame 的内容脚本，
+   * 由顶层统一解析、去重和展示（不再用 window.top.postMessage 转发给页面，
+   * 避免跨域 iframe 的接口数据暴露给顶层页面脚本）。
    */
   var IS_SUBFRAME = false;
   try { IS_SUBFRAME = window.top !== window; } catch (e) { IS_SUBFRAME = true; }
   if (IS_SUBFRAME) {
+    var relayFrameCapture = function (msg) {
+      try {
+        var p = chrome.runtime.sendMessage(msg);
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+      } catch (e) {}
+    };
     window.addEventListener('message', function (ev) {
       if (ev.source !== window) return;
       var d = ev.data;
       if (!d || d.__jc !== true || d.v !== 1 || (d.type !== 'CAPTURE' && d.type !== 'CAPTURE_HTML')) return;
       var p = d.payload;
       if (!p || typeof p.text !== 'string') return;
-      try {
-        window.top.postMessage({
-          __jc: true, v: 1, __jcForward: true,
-          type: d.type, payload: p, frameUrl: location.href
-        }, '*');
-      } catch (e) {}
+      relayFrameCapture({ type: 'JC_FRAME_CAPTURE', captureType: d.type, payload: p, frameUrl: location.href });
     });
     return;
   }
@@ -308,22 +311,25 @@
     setTimeout(processQueue, 0);
   }
 
-  window.addEventListener('message', function (ev) {
-    var d = ev.data;
-    if (!d || d.__jc !== true || d.v !== 1) return;
-    var fromChild = ev.source !== window;
-    /* 子 frame 转发过来的消息必须带 __jcForward 标记；同窗口消息只接受主世界钩子的 CAPTURE */
-    if (fromChild && !d.__jcForward) return;
-    if (d.type !== 'CAPTURE' && d.type !== 'CAPTURE_HTML') return;
+  /* 把一条捕获响应放入解析队列（来自本页主世界，或经后台中继的 iframe 内容脚本） */
+  function enqueueCapture(type, p, fromChild, frameUrl) {
     if (paused) return;
-    var p = d.payload;
     if (!p || typeof p.text !== 'string') return;
     if (p.text.length > MAX_TEXT) { dropped++; scheduleBadge(); return; }
     if (blocked[ifaceKeyOf(p.method, p.url)]) return;
-    p.kind = d.type === 'CAPTURE_HTML' ? 'html' : 'json';
-    if (fromChild) p.frame = String(d.frameUrl || '');
+    p.kind = type === 'CAPTURE_HTML' ? 'html' : 'json';
+    if (fromChild) p.frame = String(frameUrl || '');
     pending.push(p);
     if (!processing) { processing = true; setTimeout(processQueue, 0); }
+  }
+
+  window.addEventListener('message', function (ev) {
+    /* 只接受本页主世界钩子发来的消息；子 frame 的捕获走 chrome.runtime 中继，不再接收跨窗口 postMessage */
+    if (ev.source !== window) return;
+    var d = ev.data;
+    if (!d || d.__jc !== true || d.v !== 1) return;
+    if (d.type !== 'CAPTURE' && d.type !== 'CAPTURE_HTML') return;
+    enqueueCapture(d.type, d.payload, false, '');
   });
 
   function metaOf(e) {
@@ -681,6 +687,10 @@
         setPersist(msg.persist);
         sendResponse({ persist: persist });
         return;
+      case 'JC_FRAME_CAPTURE':
+        /* 后台中继：iframe 子 frame 内容脚本上报的捕获 */
+        enqueueCapture(msg.captureType, msg.payload, true, msg.frameUrl);
+        return;
       case 'JC_REMOVE': {
         var target = byId.get(msg.id);
         if (target) {
@@ -742,6 +752,8 @@
       setBlocked(next && next.blocked);
       setDedupe(next && next.dedupe);
       setDedupeMode(next && next.dedupeMode);
+      /* 「刷新不丢」在其它标签页 / 面板打开时，本页内容脚本同步开关状态 */
+      setPersist(next && next.persist);
     });
   } catch (e) {}
 

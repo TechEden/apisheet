@@ -210,6 +210,37 @@ let badXlsx = '';
 try { await IMP.parseXlsx(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])); } catch (e) { badXlsx = e.message; }
 check('非 xlsx 文件给出明确错误', badXlsx.includes('不是有效的 xlsx'), badXlsx);
 
+/* 6.3 导出安全与截断统计（本轮优化） */
+const tsvSafe = FLAT.toTSV(['a', 'b', 'c', 'd'], [['=SUM(A1)', '-5.2', '+123', '@cmd'], ['-1+2', '普通', '+1+2', '=1']]).split('\n');
+const tsvCells = tsvSafe[1].split('\t');
+check('TSV 复制：公式风险内容加前导单引号，普通负数 / 正数保持原样',
+  tsvCells[0] === "'=SUM(A1)" && tsvCells[1] === '-5.2' && tsvCells[2] === '+123' && tsvCells[3] === "'@cmd" &&
+  tsvSafe[2].split('\t')[0] === "'-1+2" && tsvSafe[2].split('\t')[1] === '普通' &&
+  tsvSafe[2].split('\t')[2] === "'+1+2" && tsvSafe[2].split('\t')[3] === "'=1",
+  JSON.stringify(tsvSafe));
+const csvSafe = FLAT.toCSV(['v'], [['=1+1'], ['-5'], ['-1+2'], ['@cmd']]);
+check('CSV 导出：公式风险内容加前导单引号，普通负数保持数值',
+  csvSafe.includes("'=1+1") && csvSafe.includes('\r\n-5\r\n') && csvSafe.includes("'-1+2") && csvSafe.includes("'@cmd"),
+  JSON.stringify(csvSafe));
+const harVer = HAR.build([{ url: 'https://x.example/a', method: 'GET', status: 200, kind: 'json', json: { a: 1 }, request: { method: 'GET', url: 'https://x.example/a', headers: {} } }], { version: '1.16.0' });
+check('HAR creator 版本跟随传入版本（不再硬编码 1.15.0）', harVer.log.creator.version === '1.16.0', harVer.log.creator.version);
+const manySheets = [];
+for (let i = 0; i < 260; i++) manySheets.push({ name: 'S' + i, columns: ['a'], rows: [[i]] });
+const manyBuilt = XLSX.buildWorkbookWithStats(manySheets);
+check('XLSX 截断统计：超过 255 个工作表只导出前 255 个并计数',
+  manyBuilt.stats.sheetsTotal === 260 && manyBuilt.stats.sheetsWritten === 255 && manyBuilt.stats.rowsWritten === 255 && manyBuilt.stats.cellsTruncated === 0,
+  JSON.stringify(manyBuilt.stats));
+const longBuilt = XLSX.buildWorkbookWithStats([{ name: 'L', columns: ['c'], rows: [['x'.repeat(33000)], ['ok']] }]);
+const longParsed = await IMP.parseXlsx(longBuilt.bytes);
+check('XLSX 截断统计：超过 32,767 字符的单元格截断并计数，读回长度为 32,767',
+  longBuilt.stats.cellsTruncated === 1 && longBuilt.stats.rowsWritten === 2 && longParsed.sheets[0].rows[1][0].length === 32767,
+  JSON.stringify({ stats: longBuilt.stats, len: longParsed.sheets[0].rows[1][0].length }));
+const okBuilt = XLSX.buildWorkbookWithStats([{ name: 'OK', columns: ['c'], rows: [[1], [2]] }]);
+check('XLSX 截断统计：正常数据无截断（供导出前提示判断）',
+  okBuilt.stats.sheetsTotal === 1 && okBuilt.stats.sheetsWritten === 1 && okBuilt.stats.rowsTotal === 2 && okBuilt.stats.rowsWritten === 2 &&
+  okBuilt.stats.colsTotal === 1 && okBuilt.stats.colsWritten === 1 && okBuilt.stats.colsTruncated === 0 && okBuilt.stats.cellsTruncated === 0,
+  JSON.stringify(okBuilt.stats));
+
 /* 7. 分页参数识别（popup 内逻辑的纯函数等价验证由 e2e 覆盖） */
 console.log(failed ? '\n有 ' + failed + ' 项失败' : '\n全部通过');
 process.exit(failed ? 1 : 0);

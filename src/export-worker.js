@@ -7,8 +7,9 @@ importScripts('flatten.js', 'xlsx.js');
 self.onmessage = async function (ev) {
   var data = ev.data || {};
   try {
-    var bytes = await self.JCXlsx.buildWorkbookAsync(data.sheets, { compress: data.compress !== false });
-    self.postMessage({ id: data.id, buffer: bytes.buffer }, [bytes.buffer]);
+    var built = await self.JCXlsx.buildWorkbookWithStatsAsync(data.sheets, { compress: data.compress !== false });
+    var bytes = built.bytes;
+    self.postMessage({ id: data.id, buffer: bytes.buffer, stats: built.stats }, [bytes.buffer]);
   } catch (e) {
     self.postMessage({ id: data.id, error: e && e.message ? e.message : String(e) });
   }

@@ -16,7 +16,8 @@
     "e2e:v114": "node e2e-v114.mjs",
     "e2e:v115": "node e2e-v115.mjs",
     "e2e:v116": "node e2e-v116.mjs",
-    "e2e:v117": "node e2e-v117.mjs"
+    "e2e:v117": "node e2e-v117.mjs",
+    "e2e:review": "node e2e-review-fixes.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"

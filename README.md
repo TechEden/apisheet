@@ -236,6 +236,7 @@ CHROME_PATH=/path/to/chromium node e2e-v114.mjs
 CHROME_PATH=/path/to/chromium node e2e-v115.mjs
 CHROME_PATH=/path/to/chromium node e2e-v116.mjs
 CHROME_PATH=/path/to/chromium node e2e-v117.mjs
+CHROME_PATH=/path/to/chromium node e2e-review-fixes.mjs
 ```
 
 - `unit.mjs`：大整数保真、脱敏、cURL / fetch、HAR 导出导入、JSON 下钻识别（`parseNestedJson`）、主表全部展开（`flattenAllRows`）、表格导入解析（`sheet-import.js`：TSV / CSV / 引号 / GBK / worksheet / 日期样式 / xlsx 压缩与不压缩往返）等纯函数单元测试。
@@ -249,7 +250,8 @@ CHROME_PATH=/path/to/chromium node e2e-v117.mjs
 - `e2e-drill.mjs` 验证 **13 项**：自动选中 `data.data` 表并识别嵌套字段、JSON 单元格可下钻（4 个）、对象下钻展示字段 / 值、对象层「复制表格」TSV（字段 / 值，嵌套值保留 JSON）、多级下钻（对象 → owner）、返回上一级、对象数组按子表展示、数组层「复制表格」TSV（# / sku / qty）、普通数组按「值」单列展示及其「复制表格」TSV（# / 值）、Esc 关闭弹层、普通文本不误判、下钻弹层不再有视图切换条。
 - `e2e-flatten.mjs` 验证 **7 项**：主表工具栏「更多」右侧的「全部展开」按钮及初始状态、点击后对象拆点路径列 + 对象数组每项一行（3 行 × 9 列）与按钮变「恢复原表」、展开后「复制表格」为点路径表头 TSV、再点恢复 6 列 / 2 行原表、切换接口后重置为未展开、JSON 字符串 `payload` 多层嵌套展开（`payload.user.addr.geo.lat`、`payload.orders.item.sku` 等）。
 - `e2e-v173.mjs` 验证 **10 项**：屏蔽接口（移除、持久化、取消）、识别 URL / 表单体每页数量参数、改每页数量重新发包、改每页数量后连续发送合并。
-- `e2e-iframe.mjs` 验证 **4 项**：同源 iframe、跨域 iframe 内的接口捕获、数据表预览与来源标注。
+- `e2e-iframe.mjs` 验证 **5 项**：顶层页面脚本收不到子 frame 转发消息（改走后台中继）、同源 iframe、跨域 iframe 内的接口捕获、数据表预览与来源标注。
+- `e2e-review-fixes.mjs` 验证 **16 项**（审视迭代回归）：隐藏列后列条件 / 主键去重仍生效且按钮计数一致、按结果搜索关键词不写入字段记忆且清空搜索恢复、清空同步清掉 HAR / 重发本地条目（轮询后不复活）、空列强制显示后可再隐藏、反选 / 全选列按实际可见列计算、`persist` 开关跨标签页同步、页面浮窗 iframe 真正加载并渲染扩展面板。
 - `e2e-parsing.mjs` 验证 **13 项**：HTML 表格表头识别、混合响应（`text/html` 与 `text/plain`）、空模板表跳过 + 尾部 JSON 单条记录、键值映射展开、Excel 导出与「完整响应」复制。
 - `e2e-v16.mjs` 验证 **33 项**：大整数保真、XHR blob / arraybuffer、HttpOnly Cookie、脱敏开关、cURL / fetch、列排序 / 重命名 / 拖动调序 / 列宽记忆、翻页合并（URL query 与 JSON body）、HAR 导出导入、站点正则过滤规则、刷新不丢持久化。
 

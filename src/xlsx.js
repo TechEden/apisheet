@@ -4,6 +4,7 @@
  * 支持多工作表、表头加粗底色、冻结首行、自动筛选、按内容估算列宽。
  * 同步：JCXlsx.buildWorkbook(sheets) -> Uint8Array
  * 异步压缩：await JCXlsx.buildWorkbookAsync(sheets) -> Uint8Array
+ * 带截断统计：JCXlsx.buildWorkbookWithStats(sheets) / buildWorkbookWithStatsAsync -> { bytes, stats }
  */
 (function (root, factory) {
   var api = factory();
@@ -231,6 +232,7 @@
     var rows = sheet.rows || [];
     var nCols = Math.min(columns.length, MAX_COLS);
     var nRows = Math.min(rows.length, MAX_ROWS);
+    var cellsTruncated = 0;
     var widths = new Array(nCols);
     for (var c = 0; c < nCols; c++) widths[c] = displayWidth(columns[c]);
     // 先扫描数据估算列宽（只统计前 500 行，避免超大表拖慢导出）
@@ -297,7 +299,7 @@
           style = 2 + parity;
           var s = typeof v === 'object' ? JSON.stringify(v) : String(v);
           if (typeof s !== 'string') s = '';
-          if (s.length > MAX_CELL_CHARS) s = s.slice(0, MAX_CELL_CHARS);
+          if (s.length > MAX_CELL_CHARS) { s = s.slice(0, MAX_CELL_CHARS); cellsTruncated++; }
           line.push('<c r="' + ref + '" s="' + style + '" t="inlineStr"><is><t xml:space="preserve">' + esc(s) + '</t></is></c>');
         }
       }
@@ -310,7 +312,16 @@
       xml.push('<autoFilter ref="A1:' + colName(nCols - 1) + (nRows + 1) + '"/>');
     }
     xml.push('</worksheet>');
-    return xml.join('');
+    return {
+      xml: xml.join(''),
+      stats: {
+        rowsTotal: rows.length,
+        rowsWritten: nRows,
+        colsTotal: columns.length,
+        colsWritten: nCols,
+        cellsTruncated: cellsTruncated
+      }
+    };
   }
 
   /* ---------- 其它 XML ---------- */
@@ -400,7 +411,18 @@
   /* ---------- 对外接口 ---------- */
   function buildWorkbookFiles(sheets) {
     if (!Array.isArray(sheets) || sheets.length === 0) throw new Error('没有可导出的工作表');
+    var sheetsTotal = sheets.length;
     if (sheets.length > 255) sheets = sheets.slice(0, 255);
+    var stats = {
+      sheetsTotal: sheetsTotal,
+      sheetsWritten: sheets.length,
+      rowsTotal: 0,
+      rowsWritten: 0,
+      colsTotal: 0,
+      colsWritten: 0,
+      colsTruncated: 0,
+      cellsTruncated: 0
+    };
 
     var used = Object.create(null);
     var names = [];
@@ -415,29 +437,51 @@
     files.push({ name: 'xl/_rels/workbook.xml.rels', data: encoder.encode(buildWorkbookRels(sheets.length)) });
     files.push({ name: 'xl/styles.xml', data: encoder.encode(buildStylesXml()) });
     for (var s = 0; s < sheets.length; s++) {
+      var built = buildSheetXml(sheets[s]);
+      stats.rowsTotal += built.stats.rowsTotal;
+      stats.rowsWritten += built.stats.rowsWritten;
+      stats.colsTotal += built.stats.colsTotal;
+      stats.colsWritten += built.stats.colsWritten;
+      if (built.stats.colsTotal > built.stats.colsWritten) stats.colsTruncated++;
+      stats.cellsTruncated += built.stats.cellsTruncated;
       files.push({
         name: 'xl/worksheets/sheet' + (s + 1) + '.xml',
-        data: encoder.encode(buildSheetXml(sheets[s]))
+        data: encoder.encode(built.xml)
       });
     }
-    return files;
+    return { files: files, stats: stats };
   }
 
   function buildWorkbook(sheets) {
-    return zipStore(buildWorkbookFiles(sheets));
+    return zipStore(buildWorkbookFiles(sheets).files);
   }
 
   async function buildWorkbookAsync(sheets, opts) {
-    var files = buildWorkbookFiles(sheets);
-    if (opts && opts.compress === false) return zipStore(files);
-    return zipCompressed(files);
+    var built = buildWorkbookFiles(sheets);
+    if (opts && opts.compress === false) return zipStore(built.files);
+    return zipCompressed(built.files);
+  }
+
+  /* 带截断统计的版本：返回 { bytes, stats }，供导出前提示是否超出 Excel 上限 */
+  function buildWorkbookWithStats(sheets) {
+    var built = buildWorkbookFiles(sheets);
+    return { bytes: zipStore(built.files), stats: built.stats };
+  }
+
+  async function buildWorkbookWithStatsAsync(sheets, opts) {
+    var built = buildWorkbookFiles(sheets);
+    var bytes = (opts && opts.compress === false) ? zipStore(built.files) : await zipCompressed(built.files);
+    return { bytes: bytes, stats: built.stats };
   }
 
   return {
     buildWorkbook: buildWorkbook,
     buildWorkbookAsync: buildWorkbookAsync,
+    buildWorkbookWithStats: buildWorkbookWithStats,
+    buildWorkbookWithStatsAsync: buildWorkbookWithStatsAsync,
     sanitizeSheetName: sanitizeSheetName,
     suggestSheetName: suggestSheetName,
-    colName: colName
+    colName: colName,
+    limits: { maxRows: MAX_ROWS, maxCols: MAX_COLS, maxCellChars: MAX_CELL_CHARS, maxSheets: 255 }
   };
 });
