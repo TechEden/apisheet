@@ -295,7 +295,14 @@ try {
   await popup.click('#replayBtn');
   await popup.waitForSelector('#replayPanel:not([hidden])');
   const opts = await popup.locator('#replayParam option').allInnerTexts();
-  check('自动识别 URL 分页参数 page（不把 size 当页码）', opts.some((o) => o.includes('page')) && !opts.some((o) => o.includes(' size')), opts.join(' | '));
+  const defParam = await popup.evaluate(() => {
+    const s = document.getElementById('replayParam');
+    return s.selectedOptions[0] ? s.selectedOptions[0].textContent : '';
+  });
+  check('自动识别 URL 分页参数 page 为默认项，size 归为每页数量（不当作页码）',
+    defParam.includes('URL page') && defParam.includes('页码') &&
+    opts.some((o) => o.includes('URL size') && o.includes('每页')),
+    'default=' + defParam + ' | ' + opts.join(' | '));
   await popup.fill('#replayMax', '10');
   await popup.click('#replayRunBtn');
   await popup.waitForFunction(() => document.getElementById('toast').textContent.includes('已合并 5 页共 23 行'), null, { timeout: 15000 });

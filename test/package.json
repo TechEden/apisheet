@@ -9,7 +9,12 @@
     "e2e:parsing": "node e2e-parsing.mjs",
     "e2e:iframe": "node e2e-iframe.mjs",
     "e2e:v173": "node e2e-v173.mjs",
-    "e2e:v19": "node e2e-v19.mjs"
+    "e2e:v19": "node e2e-v19.mjs",
+    "e2e:drill": "node e2e-drill.mjs",
+    "e2e:v110": "node e2e-v110.mjs",
+    "e2e:flatten": "node e2e-flatten.mjs",
+    "e2e:v114": "node e2e-v114.mjs",
+    "e2e:v115": "node e2e-v115.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"

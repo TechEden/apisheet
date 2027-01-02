@@ -13,6 +13,7 @@
   var XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   var KNOWN_METHODS = { GET: 1, POST: 1, PUT: 1, DELETE: 1, PATCH: 1 };
   var PREVIEW_ROWS = 60;
+  var DRILL_ROWS = 200;
   var PREFS_KEY = 'jc:prefs:v1';
   var MAX_PROFILES = 200;
 
@@ -31,15 +32,22 @@
     current: null, // { id, json, tables }
     view: null, // { columns, rows } 全部列
     configs: new Map(), // id -> { path, hidden: Set, rowFilter, emptyShown: Set, sort, renames, order, widths }
-    prefs: { dedupe: false, profiles: {}, plans: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {}, blocked: {}, theme: 'green' },
+    prefs: { dedupe: false, profiles: {}, plans: {}, favorites: {}, dedupeMode: 'url', redact: true, cookies: true, persist: false, filterRules: {}, blocked: {}, theme: 'blue', onboarded: false },
     localEntries: [], // 翻页合并 / HAR 导入产生的本地条目
     siteHost: '',
     filterRules: { include: '', exclude: '', sameHost: false },
     compiledRules: { include: [], exclude: [] },
     replayCandidates: [],
+    replayParams: [], // 当前请求的全部可改参数
+    replayParamList: [], // 下拉里展示顺序（页码/偏移 → 每页数量 → 非空 → 空）
+    replayExtraRows: [], // 附加参数行：[{ paramId, text }]（「再改一个参数」）
     replayAbort: null,
     replayRunning: false,
     replaySeq: 0,
+    autoTab: false, // 右侧 Side Panel：自动跟随当前窗口的激活标签页
+    windowId: null,
+    rebinding: false,
+    lastRebindAt: 0,
     chipDragKey: null,
     suppressChipClick: false,
     suppressThClick: false,
@@ -57,6 +65,10 @@
     floatOpen: false,
     lastLocateSeq: 0,
     mode: 'sidepanel',
+    drill: null, // { stack: [{ value, label }] } JSON 单元格下钻
+    flatten: false, // 主表「全部展开」：把 JSON 单元格摊平成 父键.子键 列 / 对象数组每项一行
+    flattenInfo: null, // { truncated, sourceRows }
+    preview: null, // 当前预览表格 { rows, keys, columns }，供下钻定位
     selectedIds: new Set(),
     loadingEntry: false,
     selectToken: 0,
@@ -201,7 +213,8 @@
               persist: !!saved.persist,
               filterRules: saved.filterRules && typeof saved.filterRules === 'object' ? saved.filterRules : {},
               blocked: saved.blocked && typeof saved.blocked === 'object' ? saved.blocked : {},
-              theme: ['green', 'blue', 'violet', 'amber'].indexOf(saved.theme) !== -1 ? saved.theme : 'green'
+              theme: ['blue', 'green', 'violet', 'amber'].indexOf(saved.theme) !== -1 ? saved.theme : 'blue',
+              onboarded: !!saved.onboarded
             };
           }
           state.dedupe = state.prefs.dedupe;
@@ -230,10 +243,11 @@
     else state.prefTimer = setTimeout(write, 250);
   }
 
-  var THEMES = ['green', 'blue', 'violet', 'amber'];
+  var THEMES = ['blue', 'green', 'violet', 'amber'];
+  var DEFAULT_THEME = 'blue';
 
   function applyTheme(theme) {
-    var t = THEMES.indexOf(theme) !== -1 ? theme : 'green';
+    var t = THEMES.indexOf(theme) !== -1 ? theme : DEFAULT_THEME;
     if (t === 'green') document.documentElement.removeAttribute('data-theme');
     else document.documentElement.setAttribute('data-theme', t);
     var swatches = document.querySelectorAll('#themePicker .theme-swatch');
@@ -245,10 +259,24 @@
   }
 
   function setTheme(theme) {
-    var t = THEMES.indexOf(theme) !== -1 ? theme : 'green';
+    var t = THEMES.indexOf(theme) !== -1 ? theme : DEFAULT_THEME;
     state.prefs.theme = t;
     applyTheme(t);
     savePrefs(true);
+  }
+
+  /* ---------------- 使用说明 / 新手指引 ---------------- */
+  function openGuide() {
+    try {
+      chrome.tabs.create({ url: chrome.runtime.getURL('src/guide.html') });
+    } catch (e) {
+      try { window.open(chrome.runtime.getURL('src/guide.html'), '_blank'); } catch (e2) {}
+    }
+  }
+
+  function updateOnboardBar() {
+    var bar = $('onboardBar');
+    if (bar) bar.hidden = !!state.prefs.onboarded;
   }
 
   function closeMenus() {
@@ -256,6 +284,12 @@
     for (var i = 0; i < pops.length; i++) pops[i].hidden = true;
     var triggers = document.querySelectorAll('.menu-trigger');
     for (var j = 0; j < triggers.length; j++) triggers[j].setAttribute('aria-expanded', 'false');
+  }
+
+  function closeSettingsMenu() {
+    if ($('settingsMenu')) $('settingsMenu').hidden = true;
+    if ($('settingsBtn')) $('settingsBtn').setAttribute('aria-expanded', 'false');
+    closeMenus();
   }
 
   function profileKey(url) {
@@ -432,23 +466,40 @@
       document.body.classList.add('sidepanel');
     }
     var tabId = params.get('tabId') ? Number(params.get('tabId')) : null;
+    var explicitTab = tabId != null && isFinite(tabId);
+    if (!explicitTab) tabId = null;
 
-    if (tabId == null || !isFinite(tabId)) {
-      tabId = null;
+    /* 真正的右侧 Side Panel 不是标签页（tabs.getCurrent() 为空）：绑定当前窗口的激活标签页，
+       并在用户切换标签页 / 页面跳转后自动重连；popup.html 被当普通标签页打开时仍走「最近访问的 http 页面」回退 */
+    var selfTab = null;
+    try { selfTab = await chrome.tabs.getCurrent(); } catch (e) {}
+    state.autoTab = !explicitTab && (params.get('autoTab') === '1' || (state.mode === 'sidepanel' && !selfTab));
+    if (state.autoTab) {
+      try {
+        var win = await chrome.windows.getCurrent();
+        state.windowId = win && win.id != null ? win.id : null;
+      } catch (e) {
+        state.windowId = null;
+      }
+    }
+
+    if (tabId == null) {
       try {
         var tabs = await chrome.tabs.query({ active: true, currentWindow: true });
         var active = tabs[0] || null;
-        var selfPrefix = chrome.runtime.getURL('');
-        // 如果当前激活页是扩展自身（或拿不到 URL），改找最近访问的 http(s) 页面
-        if (!active || !active.url || active.url.indexOf(selfPrefix) === 0) {
-          var all = await chrome.tabs.query({});
-          var cands = all.filter(function (t) {
-            return /^https?:/i.test(t.url || '');
-          });
-          cands.sort(function (a, b) {
-            return (b.lastAccessed || 0) - (a.lastAccessed || 0);
-          });
-          if (cands[0]) active = cands[0];
+        if (!state.autoTab) {
+          var selfPrefix = chrome.runtime.getURL('');
+          // 如果当前激活页是扩展自身（或拿不到 URL），改找最近访问的 http(s) 页面
+          if (!active || !active.url || active.url.indexOf(selfPrefix) === 0) {
+            var all = await chrome.tabs.query({});
+            var cands = all.filter(function (t) {
+              return /^https?:/i.test(t.url || '');
+            });
+            cands.sort(function (a, b) {
+              return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+            });
+            if (cands[0]) active = cands[0];
+          }
         }
         tabId = active && active.id != null ? active.id : null;
       } catch (e) {
@@ -468,7 +519,10 @@
 
     await loadPrefs();
     applyTheme(state.prefs.theme);
+    updateOnboardBar();
     bindEvents();
+    initTooltips();
+    if (state.autoTab) bindTabTracking();
     $('dedupeToggle').checked = state.prefs.dedupe;
     $('redactToggle').checked = !!state.prefs.redact;
     $('cookieToggle').checked = !!state.prefs.cookies;
@@ -564,12 +618,143 @@
     return true;
   }
 
+  /* ---------------- 侧边面板：自动跟随当前标签页 ---------------- */
+  function resetTabState() {
+    state.connected = false;
+    state.entries = [];
+    state.entriesSignature = '';
+    state.paused = false;
+    state.dropped = 0;
+    state.currentId = null;
+    state.current = null;
+    state.view = null;
+    state.currentMetaTime = 0;
+    state.selectedIds.clear();
+    state.configs.clear();
+    state.expandedGroups.clear();
+    if (state.replayRunning && state.replayAbort) { try { state.replayAbort.abort(); } catch (e) {} }
+    if (!$('replayPanel').hidden && !state.replayRunning) $('replayPanel').hidden = true;
+  }
+
+  async function switchTab(tabId) {
+    if (tabId == null || tabId === state.tabId) return;
+    state.tabId = tabId;
+    resetTabState();
+    try {
+      var tab = await chrome.tabs.get(tabId);
+      state.siteHost = hostOf(tab && tab.url);
+    } catch (e) {
+      state.siteHost = '';
+    }
+    loadSiteRules();
+    renderAll();
+    await loadMeta(true);
+  }
+
+  async function refreshActiveTab(force) {
+    if (!state.autoTab || state.rebinding) return;
+    var now = Date.now();
+    if (!force && now - state.lastRebindAt < 1000) return;
+    state.lastRebindAt = now;
+    state.rebinding = true;
+    try {
+      var cur = await chrome.tabs.query({ active: true, currentWindow: true });
+      var active = cur[0] || null;
+      if (active && active.id != null && active.id !== state.tabId) {
+        state.rebinding = false;
+        await switchTab(active.id);
+      }
+    } catch (e) {
+    } finally {
+      state.rebinding = false;
+    }
+  }
+
+  var metaReloadTimer = null;
+  function scheduleMetaReload(delay, first) {
+    if (metaReloadTimer) clearTimeout(metaReloadTimer);
+    metaReloadTimer = setTimeout(function () {
+      metaReloadTimer = null;
+      loadMeta(!!first);
+    }, delay);
+  }
+
+  function bindTabTracking() {
+    try {
+      chrome.tabs.onActivated.addListener(function (info) {
+        if (state.windowId != null && info.windowId != null && info.windowId !== state.windowId) return;
+        switchTab(info.tabId);
+      });
+      chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+        if (tabId !== state.tabId) return;
+        if (changeInfo.status === 'loading') {
+          /* 标签页刷新 / 跳转：旧文档的捕获已清空，先重置，等新文档注入后再连 */
+          if (tab && tab.url) state.siteHost = hostOf(tab.url);
+          resetTabState();
+          renderAll();
+          scheduleMetaReload(450, true);
+        } else if (changeInfo.url && tab) {
+          /* SPA 改地址（pushState / hash）：文档没重载，只更新站点规则，不清空已捕获记录 */
+          state.siteHost = hostOf(tab.url);
+          loadSiteRules();
+        } else if (changeInfo.status === 'complete') {
+          scheduleMetaReload(250, !state.connected);
+        }
+      });
+      chrome.tabs.onRemoved.addListener(function (tabId) {
+        if (tabId !== state.tabId) return;
+        state.tabId = null;
+        resetTabState();
+        renderAll();
+        refreshActiveTab(true);
+      });
+    } catch (e) {}
+  }
+
+  /*
+   * 扩展安装 / 重载之前就打开的旧页面没有内容脚本（旧脚本已随扩展失效），
+   * 面板连不上时按需补注入一次，然后重试；这样用户不必刷新页面。
+   * 同一标签页 2.5 秒内只尝试一次，chrome:// 等不允许注入的页面会静默失败。
+   */
+  var injectTriedAt = Object.create(null);
+
+  async function ensureContentScript(tabId) {
+    if (tabId == null || !chrome.scripting || !chrome.scripting.executeScript) return false;
+    var now = Date.now();
+    if (injectTriedAt[tabId] && now - injectTriedAt[tabId] < 2500) return false;
+    injectTriedAt[tabId] = now;
+    var target = { tabId: tabId, allFrames: true };
+    try {
+      await chrome.scripting.executeScript({ target: target, files: ['src/main-world.js'], world: 'MAIN' });
+    } catch (e) {
+      /* 页面受限或主世界钩子已存在（旧页面主世界仍保留 __JC_HOOKED__ 钩子），继续尝试隔离世界脚本 */
+    }
+    try {
+      await chrome.scripting.executeScript({ target: target, files: ['src/flatten.js', 'src/content.js'] });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   async function loadMeta(first) {
-    var res;
+    var res = null;
+    var prevConnected = state.connected;
     try {
       res = await sendToTab({ type: 'JC_GET_META' });
-      state.connected = !!(res && Array.isArray(res.entries));
     } catch (e) {
+      res = null;
+    }
+    if (!res || !Array.isArray(res.entries)) {
+      /* 旧页面没有内容脚本：补注入后重试一次 */
+      var injected = false;
+      try { injected = await ensureContentScript(state.tabId); } catch (err) { injected = false; }
+      if (injected) {
+        await new Promise(function (r) { setTimeout(r, 60); });
+        try { res = await sendToTab({ type: 'JC_GET_META' }); } catch (e2) { res = null; }
+      }
+    }
+    if (!res || !Array.isArray(res.entries)) {
       state.connected = false;
       state.entries = mergeEntries([]);
       state.paused = false;
@@ -582,8 +767,10 @@
         state.currentMetaTime = 0;
       }
       renderAll();
+      if (state.autoTab) refreshActiveTab(false);
       return;
     }
+    state.connected = true;
 
     var entries = mergeEntries(res.entries || []);
     state.entries = entries;
@@ -630,7 +817,8 @@
     renderBatch();
     updatePauseBtn();
 
-    if (first) {
+    if (first || (state.connected && !prevConnected)) {
+      /* 首次加载 / 断线后重新连上（标签页加载完成）：自动选中最新一条 */
       if (entries.length && !state.currentId) {
         selectEntry(entries[entries.length - 1].id);
       } else if (!entries.length) {
@@ -696,7 +884,7 @@
     var cb = el('input', 'pick');
     cb.type = 'checkbox';
     cb.checked = state.selectedIds.has(e.id);
-    cb.title = '勾选后可在底部批量导出';
+    cb.setAttribute('data-tip', '勾选后可在底部批量导出');
     cb.setAttribute('aria-label', '选择该请求');
     cb.addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -717,7 +905,7 @@
     line1.appendChild(el('span', 'entry-rows', best ? best.rows + ' 行' : '—'));
     var remove = el('button', 'entry-remove', '×');
     remove.type = 'button';
-    remove.title = '从列表删除这条记录';
+    remove.setAttribute('data-tip', '从列表删除这条记录');
     remove.setAttribute('aria-label', '删除该请求');
     remove.addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -731,7 +919,7 @@
     line2.appendChild(host);
     var parts = [];
     if (best) parts.push({ text: best.cols + ' 列' });
-    if (e.replayPages) parts.push({ text: '合并 ' + e.replayPages + ' 页' });
+    if (e.replayPages) parts.push({ text: e.replayBatch ? '批量 ' + e.replayPages + ' 值' : '合并 ' + e.replayPages + ' 页' });
     if (e.harImported) parts.push({ text: 'HAR' });
     if (e.status && e.status >= 400) parts.push({ text: 'HTTP ' + e.status, err: true });
     parts.push({ text: fmtSize(e.size) });
@@ -799,7 +987,7 @@
     var picked = g.entries.filter(function (e) { return state.selectedIds.has(e.id); }).length;
     cb.checked = picked === g.entries.length && picked > 0;
     cb.indeterminate = picked > 0 && picked < g.entries.length;
-    cb.title = '勾选该接口下全部请求';
+    cb.setAttribute('data-tip', '勾选该接口下全部请求（用于底部批量导出）');
     cb.addEventListener('click', function (ev) { ev.stopPropagation(); });
     cb.addEventListener('change', function () {
       g.entries.forEach(function (e) {
@@ -833,7 +1021,7 @@
     var fav = isFavorite(g.key);
     var star = el('button', 'group-star' + (fav ? ' active' : ''), fav ? '★' : '☆');
     star.type = 'button';
-    star.title = fav ? '取消收藏该接口' : '收藏该接口（持久保存）';
+    star.setAttribute('data-tip', fav ? '取消收藏该接口' : '收藏该接口：收藏后可点顶部「只看收藏」快速筛出来');
     star.setAttribute('aria-label', fav ? '取消收藏' : '收藏接口');
     star.addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -842,7 +1030,7 @@
 
     var latestBtn = el('button', 'group-latest', '›');
     latestBtn.type = 'button';
-    latestBtn.title = '查看该接口最新一次响应';
+    latestBtn.setAttribute('data-tip', '查看该接口最新一次响应');
     latestBtn.setAttribute('aria-label', '查看最新一次响应');
     latestBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -856,7 +1044,7 @@
     header.appendChild(main);
     var blk = el('button', 'group-block', '⊘');
     blk.type = 'button';
-    blk.title = '屏蔽该接口（不再捕获，可在设置里取消）';
+    blk.setAttribute('data-tip', '屏蔽该接口：不再捕获它的响应（可在 设置 → 已屏蔽的接口 里取消）');
     blk.setAttribute('aria-label', '屏蔽接口');
     blk.addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -935,7 +1123,7 @@
 
     var foot = $('listFoot');
     if (!state.connected) {
-      foot.textContent = '请切换到普通网页后刷新';
+      foot.textContent = state.autoTab ? '请切换到普通网页，面板会自动连接' : '请切换到普通网页后刷新';
     } else if (state.entries.length) {
       var favCount = Object.keys(state.prefs.favorites || {}).length;
       var suffix = favCount ? ' · 收藏 ' + favCount : '';
@@ -1077,16 +1265,74 @@
     }
   }
 
+  /* 当前数据表是否可「全部展开」（HTML 表格 / 矩阵没有 JSON 字段可摊） */
+  function tableMetaOf(cur, path) {
+    var tables = (cur && cur.tables) || [];
+    for (var i = 0; i < tables.length; i++) {
+      if (tables[i].path === path) return tables[i];
+    }
+    return null;
+  }
+
+  function canFlattenTable(cur, path) {
+    var meta = tableMetaOf(cur, path);
+    if (!meta || meta.kind === 'html') return false;
+    return !!(cur && cur.json);
+  }
+
+  /* 「全部展开」：把原始行按 FLAT.flattenAllRows 递归摊开（对象→点路径列，对象数组→每项一行） */
+  function flattenTableView(cur, path) {
+    try {
+      var raw = FLAT.rowsAt(cur.json, path);
+      var res = FLAT.flattenAllRows(raw);
+      return { columns: res.columns, rows: res.rows, truncated: res.truncated, sourceRows: res.sourceRows };
+    } catch (e) {
+      return null;
+    }
+  }
+
   function computeView() {
     var cfg = currentConfig();
     if (!state.current || !cfg) {
       state.view = null;
       return;
     }
+    state.flattenInfo = null;
     try {
+      if (state.flatten) {
+        var fv = flattenTableView(state.current, cfg.path);
+        if (fv) {
+          state.view = { columns: fv.columns, rows: fv.rows };
+          state.flattenInfo = { truncated: !!fv.truncated, sourceRows: fv.sourceRows };
+          return;
+        }
+        state.flatten = false;
+      }
       state.view = tableView(state.current, cfg.path);
     } catch (e) {
       state.view = { columns: [], rows: [] };
+    }
+  }
+
+  /* 切换主表「全部展开 / 恢复原表」 */
+  function toggleFlattenAll() {
+    var cfg = currentConfig();
+    if (!state.current || !cfg || !state.view) return;
+    if (!state.flatten && !canFlattenTable(state.current, cfg.path)) {
+      toast('当前数据表是 HTML 表格，没有可展开的 JSON 字段');
+      return;
+    }
+    state.flatten = !state.flatten;
+    computeView();
+    renderDetail();
+    if (state.flatten) {
+      var rows = state.view ? state.view.rows.length : 0;
+      var cols = state.view ? state.view.columns.length : 0;
+      var msg = '已全部展开：' + rows.toLocaleString() + ' 行 × ' + cols + ' 列';
+      if (state.flattenInfo && state.flattenInfo.truncated) msg += '（超过 ' + FLAT.MAX_FLATTEN_ROWS + ' 行已截断）';
+      toast(msg);
+    } else {
+      toast('已恢复原表');
     }
   }
 
@@ -1172,6 +1418,9 @@
       return;
     }
     var token = ++state.selectToken;
+    state.flatten = false;
+    state.flattenInfo = null;
+    if (state.drill) closeDrill();
     if (!$('replayPanel').hidden && !state.replayRunning) $('replayPanel').hidden = true;
     state.currentId = id;
     var metaForGroup = findEntry(id);
@@ -1189,7 +1438,7 @@
       state.current = {
         id: id, json: local.json || null, html: local.html || null,
         kind: local.kind || 'json', tables: local.tables || [], request: local.request || null,
-        replayPath: local.replayPath || ''
+        replayPath: local.replayPath || '', sourcePath: local.sourcePath || ''
       };
       state.currentMetaTime = local.time || 0;
       ensureConfig();
@@ -1263,10 +1512,18 @@
       box.appendChild(el('p', '', '正在读取接口数据…'));
       return;
     }
+    var addGuideLink = function () {
+      var btn = el('button', 'btn ghost xs empty-guide-btn', '查看使用说明');
+      btn.type = 'button';
+      btn.title = '打开完整使用说明（新标签页）';
+      btn.addEventListener('click', openGuide);
+      box.appendChild(btn);
+    };
     if (!state.connected) {
       box.appendChild(emptyArt());
       box.appendChild(el('h3', '', '当前页面无法连接'));
-      box.appendChild(el('p', '', '请切换到普通网页（http / https）后刷新页面，再重新点开插件。浏览器内置页面（chrome://、扩展商店等）不支持捕获。'));
+      box.appendChild(el('p', '', '请切换到普通网页（http / https）：面板会自动连接当前标签页，并给已打开的页面补注入捕获脚本，无需刷新。浏览器内置页面（chrome://、扩展商店等）不支持捕获。'));
+      addGuideLink();
       return;
     }
     if (!state.entries.length) {
@@ -1278,6 +1535,7 @@
       });
       box.appendChild(ol);
       box.appendChild(el('p', 'empty-tip', '记录 JSON、HTML 表格与「HTML + 尾部 JSON」混合响应；静态资源会被忽略。数据仅保存在本机内存，刷新即开始新的一批，最多 300 条。'));
+      addGuideLink();
       return;
     }
     box.appendChild(el('p', '', '从左侧选择一个接口查看数据'));
@@ -1319,6 +1577,7 @@
     var url = meta.url || '';
     $('dUrl').textContent = url;
     $('dUrl').title = url;
+    if ($('favBtn')) $('favBtn').textContent = isFavorite(groupKey(meta)) ? '取消收藏此接口' : '收藏此接口';
 
     var sub = [];
     if (meta.status) sub.push('HTTP ' + meta.status);
@@ -1354,6 +1613,20 @@
     }
     sel.value = cfg.path;
     if ($('rowFilterInput').value !== (cfg.rowFilter || '')) $('rowFilterInput').value = cfg.rowFilter || '';
+
+    /* 主表「全部展开」按钮：仅 JSON 数据表可用；展开后按钮变成「恢复原表」 */
+    var fbtn = $('flattenBtn');
+    if (fbtn) {
+      var canFlat = canFlattenTable(cur, cfg.path);
+      fbtn.hidden = !canFlat;
+      fbtn.disabled = !canFlat || !state.view || !state.view.columns.length;
+      fbtn.classList.toggle('active', !!state.flatten);
+      fbtn.setAttribute('aria-pressed', state.flatten ? 'true' : 'false');
+      fbtn.textContent = state.flatten ? '恢复原表' : '全部展开';
+      fbtn.setAttribute('data-tip', state.flatten
+        ? '当前是「全部展开」后的表（对象拆成 父键.子键 列，对象数组每项一行）；再点一次恢复原来的表'
+        : '全部展开：把表里值为 JSON 的单元格（对象 / 对象数组）摊平成 父键.子键 列，对象数组每项展成一行（类似 pandas json_normalize）；导出 / 复制都会用展开后的表');
+    }
 
     var chips = $('colChips');
     chips.textContent = '';
@@ -1402,12 +1675,16 @@
     table.textContent = '';
     table.style.tableLayout = '';
     table.style.width = '';
+    state.preview = null;
     var empty = $('previewEmpty');
     var t = visibleTable();
     var totalRows = state.view ? state.view.rows.length : 0;
 
     var cfg = currentConfig();
     var filtering = !!(cfg && String(cfg.rowFilter || '').trim());
+    var flatSuffix = state.flatten
+      ? ' · 已全部展开' + (state.flattenInfo && state.flattenInfo.truncated ? '（超过 ' + FLAT.MAX_FLATTEN_ROWS + ' 行已截断）' : '')
+      : '';
     if (!t.columns.length || totalRows === 0 || t.rows.length === 0) {
       empty.hidden = false;
       empty.textContent = totalRows === 0
@@ -1415,7 +1692,7 @@
         : !t.columns.length
           ? '没有可显示的列（请至少保留一列）'
           : '没有匹配行筛选条件的数据';
-      $('previewMeta').textContent = filtering && totalRows > 0 ? '筛选后 0 / ' + totalRows.toLocaleString() + ' 行' : '';
+      $('previewMeta').textContent = (filtering && totalRows > 0 ? '筛选后 0 / ' + totalRows.toLocaleString() + ' 行' : '') + flatSuffix;
       return;
     }
     empty.hidden = true;
@@ -1460,8 +1737,10 @@
 
     var tbody = document.createElement('tbody');
     var n = Math.min(t.rows.length, PREVIEW_ROWS);
-    for (var r = 0; r < n; r++) {
-      var row = t.rows[r];
+    var shownRows = t.rows.slice(0, n);
+    state.preview = { rows: shownRows, keys: t.keys.slice(), columns: t.columns.slice() };
+    for (var r = 0; r < shownRows.length; r++) {
+      var row = shownRows[r];
       var tr = document.createElement('tr');
       if (filtering) tr.className = 'matched';
       for (var c = 0; c < row.length; c++) {
@@ -1470,7 +1749,20 @@
         if (v === '' || v === null || v === undefined) text = '';
         else if (typeof v === 'object') text = FLAT.safeStringify(v);
         else text = String(v);
-        var td = el('td', typeof v === 'number' ? 'num' : '', text);
+        var td;
+        if (FLAT.parseNestedJson(v)) {
+          td = el('td', 'json-cell');
+          td.dataset.r = String(r);
+          td.dataset.c = String(c);
+          td.title = '点击下钻查看该字段里的 JSON';
+          var drillBtn = el('button', 'cell-drill');
+          drillBtn.type = 'button';
+          drillBtn.appendChild(el('span', 'drill-tag', '下钻'));
+          drillBtn.appendChild(el('span', 'json-preview', text));
+          td.appendChild(drillBtn);
+        } else {
+          td = el('td', typeof v === 'number' ? 'num' : '', text);
+        }
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -1480,9 +1772,166 @@
     var countText = filtering
       ? '筛选后 ' + t.rows.length.toLocaleString() + ' / ' + totalRows.toLocaleString() + ' 行'
       : '共 ' + totalRows.toLocaleString() + ' 行';
-    $('previewMeta').textContent = t.rows.length > PREVIEW_ROWS
+    $('previewMeta').textContent = (t.rows.length > PREVIEW_ROWS
       ? '预览前 ' + PREVIEW_ROWS + ' 行 · ' + countText
-      : countText;
+      : countText) + flatSuffix;
+  }
+
+  /* ---------------- JSON 单元格下钻 ---------------- */
+  function openDrill(value, info) {
+    if (value === null || typeof value !== 'object') return;
+    state.drill = {
+      stack: [{ value: value, label: info && info.label ? String(info.label) : '值' }]
+    };
+    $('drillOverlay').hidden = false;
+    renderDrill();
+    try { $('drillCloseBtn').focus(); } catch (e) {}
+  }
+
+  function closeDrill() {
+    if (!state.drill) return;
+    state.drill = null;
+    $('drillOverlay').hidden = true;
+    $('drillBody').textContent = '';
+  }
+
+  function drillValueText(v) {
+    if (v === null || v === undefined) return '';
+    return typeof v === 'object' ? FLAT.safeStringify(v) : String(v);
+  }
+
+  function drillKindLabel(value) {
+    if (Array.isArray(value)) return '数组 · ' + value.length + ' 项';
+    return '对象 · ' + Object.keys(value).length + ' 个字段';
+  }
+
+  /* 当前下钻层转成二维表（全量数据，不受预览行数限制），供「复制表格」使用 */
+  function drillTable(value) {
+    if (Array.isArray(value)) {
+      var flat = FLAT.flattenRows(value);
+      var scalarOnly = value.every(function (x) { return x === null || typeof x !== 'object'; });
+      var cols = ['#'].concat(scalarOnly ? ['值'] : flat.columns);
+      var rows = flat.rows.map(function (r, i) { return [i + 1].concat(r); });
+      return { columns: cols, rows: rows };
+    }
+    var keys = Object.keys(value || {});
+    return {
+      columns: ['字段', '值'],
+      rows: keys.map(function (k) { return [k, value[k]]; })
+    };
+  }
+
+  function drillCopyTable() {
+    if (!state.drill) return;
+    var top = state.drill.stack[state.drill.stack.length - 1];
+    var t = drillTable(top.value);
+    if (!t.rows.length) {
+      toast(Array.isArray(top.value) ? '当前层是空数组，没有可复制的数据' : '当前层是空对象，没有可复制的数据');
+      return;
+    }
+    /* 下钻里的嵌套对象 / 数组保留为 JSON 文本，大整数不丢精度 */
+    copyText(FLAT.toTSV(t.columns, t.rows), '已复制当前层表格（' + t.rows.length + ' 行 × ' + t.columns.length + ' 列），可直接粘贴到 Excel / WPS');
+  }
+
+  function pushDrill(value, label) {
+    if (!state.drill || value === null || typeof value !== 'object') return;
+    state.drill.stack.push({ value: value, label: label });
+    renderDrill();
+  }
+
+  /* 下钻表格里的单元格：值仍是 JSON 时可继续点击下钻 */
+  function drillCell(v, label, cls) {
+    var td = el('td', cls || '');
+    var text = drillValueText(v);
+    var nested = FLAT.parseNestedJson(v);
+    if (!nested) {
+      td.textContent = text;
+      if (text.length > 80) td.title = text;
+      return td;
+    }
+    td.className = (td.className ? td.className + ' ' : '') + 'json-cell';
+    td.title = '点击下钻查看此 JSON';
+    var btn = el('button', 'cell-drill');
+    btn.type = 'button';
+    btn.appendChild(el('span', 'drill-tag', '下钻'));
+    btn.appendChild(el('span', 'json-preview', text));
+    btn.addEventListener('click', function () {
+      pushDrill(nested, label);
+    });
+    td.appendChild(btn);
+    return td;
+  }
+
+  function renderDrillObject(value, body) {
+    var keys = Object.keys(value);
+    if (!keys.length) {
+      body.appendChild(el('p', 'drill-empty', '空对象（{}）'));
+      return;
+    }
+    var table = el('table', 'drill-table');
+    var thead = document.createElement('thead');
+    var htr = document.createElement('tr');
+    htr.appendChild(el('th', '', '字段'));
+    htr.appendChild(el('th', '', '值'));
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement('tbody');
+    keys.forEach(function (k) {
+      var tr = document.createElement('tr');
+      tr.appendChild(el('td', 'drill-key', k));
+      tr.appendChild(drillCell(value[k], k));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    body.appendChild(table);
+  }
+
+  function renderDrillArray(arr, body) {
+    if (!arr.length) {
+      body.appendChild(el('p', 'drill-empty', '空数组（[]）'));
+      return;
+    }
+    var flat = FLAT.flattenRows(arr);
+    var scalarOnly = arr.every(function (x) { return x === null || typeof x !== 'object'; });
+    var table = el('table', 'drill-table');
+    var thead = document.createElement('thead');
+    var htr = document.createElement('tr');
+    htr.appendChild(el('th', 'drill-idx', '#'));
+    flat.columns.forEach(function (c, i) {
+      htr.appendChild(el('th', '', scalarOnly && i === 0 ? '值' : c));
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement('tbody');
+    var shown = Math.min(flat.rows.length, DRILL_ROWS);
+    for (var r = 0; r < shown; r++) {
+      var tr = document.createElement('tr');
+      tr.appendChild(el('td', 'drill-idx', String(r + 1)));
+      for (var c = 0; c < flat.columns.length; c++) {
+        tr.appendChild(drillCell(flat.rows[r][c], '[' + r + '].' + flat.columns[c]));
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    body.appendChild(table);
+    if (flat.rows.length > shown) {
+      body.appendChild(el('p', 'drill-note', '仅展示前 ' + shown + ' 项，共 ' + flat.rows.length + ' 项；点击「复制 JSON」可复制当前层全部内容。'));
+    }
+  }
+
+  function renderDrill() {
+    var st = state.drill;
+    if (!st) return;
+    var top = st.stack[st.stack.length - 1];
+    var value = top.value;
+    $('drillTitle').textContent = '下钻查看 · ' + drillKindLabel(value);
+    $('drillCrumb').textContent = st.stack.map(function (s) { return s.label; }).join(' › ');
+    $('drillBackBtn').disabled = st.stack.length <= 1;
+    var body = $('drillBody');
+    body.textContent = '';
+    if (Array.isArray(value)) renderDrillArray(value, body);
+    else renderDrillObject(value, body);
+    body.scrollTop = 0;
   }
 
   function setSort(key) {
@@ -1572,6 +2021,8 @@
     a.href = url;
     a.download = name;
     a.style.display = 'none';
+    /* 阻止冒泡：避免导出下载时把设置菜单误关掉 */
+    a.addEventListener('click', function (ev) { ev.stopPropagation(); });
     document.body.appendChild(a);
     a.click();
     setTimeout(function () {
@@ -2063,10 +2514,15 @@
     if (lastId) await selectEntry(lastId);
   }
 
-  /* ---------------- 请求重放 / 自动翻页合并 ---------------- */
+  /* ---------------- 改参数重发 / 批量值查询 / 自动翻页合并 ---------------- */
   var PAGE_KEYS = /^(page|p|pn|pageNum|pageNo|page_no|page_num|pageIndex|page_index|current|currentPage|curPage|pageNumber|page_number)$/i;
+  var PAGE_SUFFIX = /(^|_)(page|pageNum|pageNo|pageIndex|pageNumber|current|currentPage|curPage)$/i;
   var OFFSET_KEYS = /^(offset|start|skip|from)$/i;
   var LIMIT_KEYS = /^(size|pageSize|page_size|limit|per_page|perPage|rows|ps)$/i;
+  var LIMIT_SUFFIX = /(^|_)(pagesize|page_size|per_page|perpage|limit|rows|ps)$/i;
+
+  function isPageKey(k) { return PAGE_KEYS.test(k) || PAGE_SUFFIX.test(k); }
+  function isLimitKey(k) { return LIMIT_KEYS.test(k) || LIMIT_SUFFIX.test(k); }
 
   /* 判断请求体是否为 x-www-form-urlencoded：兼容 bodyType 未标记、但 Content-Type 是表单的情况 */
   function isFormBody(req) {
@@ -2080,113 +2536,123 @@
     return false;
   }
 
-  function detectPaging(req) {
+  /*
+   * 收集请求里所有可修改的参数：URL query、表单体、JSON 体顶层字段。
+   * kind：page（页码）/ offset（偏移）/ size（每页数量）/ param（普通参数，含空值参数）
+   * 页码与每页数量同时兼容带前缀的命名（如 custInfoNavBar_current / custInfoNavBar_pagesize）
+   */
+  function detectAllParams(req) {
     var out = [];
     if (!req || !req.url) return out;
     var u;
     try { u = new URL(req.url); } catch (e) { return out; }
-    var limit = 0;
-    u.searchParams.forEach(function (v, k) {
-      if (LIMIT_KEYS.test(k) && /^\d+$/.test(v)) limit = Math.max(limit, Number(v));
-    });
-    u.searchParams.forEach(function (v, k) {
-      if (!/^-?\d+$/.test(v)) return;
-      if (PAGE_KEYS.test(k)) out.push({ where: 'query', key: k, mode: 'page', value: Number(v), step: 1 });
-      else if (OFFSET_KEYS.test(k)) out.push({ where: 'query', key: k, mode: 'offset', value: Number(v), step: limit || 0 });
-    });
+    var seen = Object.create(null);
+    var push = function (where, key, value, valueType) {
+      var id = where + ':' + key;
+      if (seen[id]) return;
+      seen[id] = true;
+      var str = value === null || value === undefined ? '' : String(value);
+      var numeric = /^-?\d+$/.test(str);
+      var kind = 'param';
+      if (isPageKey(key) && numeric) kind = 'page';
+      else if (OFFSET_KEYS.test(key) && numeric) kind = 'offset';
+      else if (isLimitKey(key) && /^\d+$/.test(str) && Number(str) > 0) kind = 'size';
+      out.push({ where: where, key: key, value: str, valueType: valueType || 'string', kind: kind, numeric: numeric, step: 0 });
+    };
+    u.searchParams.forEach(function (v, k) { push('query', k, v, 'string'); });
     var body = req.body;
-    var bodyObj = null;
     var formBody = isFormBody(req);
-    if (body && req.bodyType !== 'form' && !formBody) {
-      try {
-        bodyObj = typeof body === 'string' ? FLAT.parseJsonLossless(body) : body;
-      } catch (e) {}
-    }
-    if (bodyObj && typeof bodyObj === 'object' && !Array.isArray(bodyObj)) {
-      var blimit = 0;
-      Object.keys(bodyObj).forEach(function (k) {
-        if (LIMIT_KEYS.test(k) && typeof bodyObj[k] === 'number') blimit = Math.max(blimit, bodyObj[k]);
-      });
-      Object.keys(bodyObj).forEach(function (k) {
-        var v = bodyObj[k];
-        if (typeof v !== 'number' || !isFinite(v)) return;
-        if (PAGE_KEYS.test(k)) out.push({ where: 'body', key: k, mode: 'page', value: v, step: 1 });
-        else if (OFFSET_KEYS.test(k)) out.push({ where: 'body', key: k, mode: 'offset', value: v, step: blimit || 0 });
-      });
-    }
     if (formBody) {
       try {
         var sp = new URLSearchParams(body);
-        var flimit = 0;
-        sp.forEach(function (v, k) {
-          if (LIMIT_KEYS.test(k) && /^\d+$/.test(v)) flimit = Math.max(flimit, Number(v));
-        });
-        sp.forEach(function (v, k) {
-          if (!/^-?\d+$/.test(v)) return;
-          if (PAGE_KEYS.test(k)) out.push({ where: 'form', key: k, mode: 'page', value: Number(v), step: 1 });
-          else if (OFFSET_KEYS.test(k)) out.push({ where: 'form', key: k, mode: 'offset', value: Number(v), step: flimit || 0 });
-        });
+        sp.forEach(function (v, k) { push('form', k, v, 'string'); });
       } catch (e) {}
-    }
-    var seen = new Set();
-    return out.filter(function (c) {
-      var id = c.where + ':' + c.key;
-      if (seen.has(id)) return false;
-      seen.add(id);
-      return true;
-    });
-  }
-
-  /* 识别「每页数量」类参数（size / pageSize / limit / rows ...），用于重新发包时修改返回数量 */
-  function detectPageSize(req) {
-    var out = [];
-    if (!req || !req.url) return out;
-    var u;
-    try { u = new URL(req.url); } catch (e) { return out; }
-    u.searchParams.forEach(function (v, k) {
-      if (LIMIT_KEYS.test(k) && /^\d+$/.test(v) && Number(v) > 0) out.push({ where: 'query', key: k, value: Number(v) });
-    });
-    var body = req.body;
-    var formBody = isFormBody(req);
-    if (body && req.bodyType !== 'form' && !formBody) {
+    } else if (body) {
       var obj = null;
       try { obj = typeof body === 'string' ? FLAT.parseJsonLossless(body) : body; } catch (e) {}
       if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
         Object.keys(obj).forEach(function (k) {
-          if (!LIMIT_KEYS.test(k)) return;
           var v = obj[k];
-          if (typeof v === 'number' && v > 0) out.push({ where: 'body', key: k, value: v });
-          else if (typeof v === 'string' && /^\d+$/.test(v) && Number(v) > 0) out.push({ where: 'body', key: k, value: Number(v) });
+          if (v === null || v === undefined) push('body', k, '', 'string');
+          else if (typeof v === 'object') push('body', k, JSON.stringify(v), 'json');
+          else push('body', k, v, typeof v);
         });
       }
     }
-    if (formBody) {
-      try {
-        var sp = new URLSearchParams(body);
-        sp.forEach(function (v, k) {
-          if (LIMIT_KEYS.test(k) && /^\d+$/.test(v) && Number(v) > 0) out.push({ where: 'form', key: k, value: Number(v) });
-        });
-      } catch (e) {}
-    }
+    /* 偏移类参数的默认步长 = 每页数量（若存在） */
+    var limit = 0;
+    out.forEach(function (p) { if (p.kind === 'size') limit = Math.max(limit, Number(p.value) || 0); });
+    out.forEach(function (p) {
+      if (p.kind === 'page') p.step = 1;
+      else if (p.kind === 'offset') p.step = limit || 0;
+    });
     return out;
+  }
+
+  function detectPaging(req) {
+    return detectAllParams(req).filter(function (p) { return p.kind === 'page' || p.kind === 'offset'; });
+  }
+
+  function detectPageSize(req) {
+    return detectAllParams(req).filter(function (p) { return p.kind === 'size'; });
   }
 
   function whereLabel(where) {
     return where === 'query' ? 'URL' : where === 'body' ? 'JSON 体' : '表单体';
   }
 
-  /* 抓取方案：按接口路径记住页码 / 每页数量 / 间隔等，下次一键重抓 */
+  function shortValue(v, max) {
+    var s = String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ');
+    var m = max || 24;
+    return s.length > m ? s.slice(0, m - 1) + '…' : s;
+  }
+
+  function paramOptionLabel(p) {
+    var prefix = whereLabel(p.where) + ' ' + p.key;
+    if (p.kind === 'page') return prefix + '（页码 ' + p.value + '）';
+    if (p.kind === 'offset') return prefix + '（偏移 ' + p.value + '）';
+    if (p.kind === 'size') return prefix + '（每页 ' + p.value + '）';
+    if (p.value === '') return prefix + '（空）';
+    return prefix + ' = ' + shortValue(p.value, 26);
+  }
+
+  function sameParam(a, b) {
+    return !!(a && b && a.where === b.where && a.key === b.key);
+  }
+
+  /* 值框解析：每行一个值，去掉空行并按原顺序去重 */
+  function parseReplayValues(text) {
+    var seen = Object.create(null);
+    var out = [];
+    String(text == null ? '' : text).split(/\r?\n/).forEach(function (line) {
+      var s = line.trim();
+      if (!s) return;
+      if (seen[s]) return;
+      seen[s] = true;
+      out.push(s);
+    });
+    return out;
+  }
+
+  function rawReplayLines(text) {
+    return String(text == null ? '' : text).split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+
+  /* 抓取方案：按接口路径记住参数 / 页码 / 每页数量 / 间隔等，下次一键重发 */
   function planOfUrl(url) {
     if (!url) return null;
     var plans = state.prefs.plans || {};
     return plans[profileKey(url)] || null;
   }
 
-  function saveReplayPlan(url, cand, start, step, max, sizeVal, delay, force) {
+  function saveReplayPlan(url, cand, start, step, max, sizeVal, delay, force, extras) {
     if (!url) return;
     if (!state.prefs.plans) state.prefs.plans = {};
     state.prefs.plans[profileKey(url)] = {
-      param: cand ? { where: cand.where, key: cand.key, mode: cand.mode } : null,
+      param: cand ? { where: cand.where, key: cand.key, mode: cand.mode || cand.kind } : null,
+      extra: (extras || []).map(function (r) {
+        return { where: r.param.where, key: r.param.key, value: r.single };
+      }),
       start: start,
       step: step,
       max: max,
@@ -2205,35 +2671,299 @@
     savePrefs(false);
   }
 
+  function selectedReplayParam() {
+    var selVal = $('replayParam').value;
+    if (selVal === '') return null;
+    return state.replayParamList[Number(selVal)] || null;
+  }
+
+  function isPagingParam(p) {
+    return !!(p && (p.kind === 'page' || p.kind === 'offset'));
+  }
+
+  function paramIdOf(p) {
+    return p ? p.where + ':' + p.key : '';
+  }
+
+  function findParamById(id) {
+    if (!id) return null;
+    for (var i = 0; i < state.replayParamList.length; i++) {
+      if (paramIdOf(state.replayParamList[i]) === id) return state.replayParamList[i];
+    }
+    return null;
+  }
+
+  function autoSizeTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    var h = Math.min(104, Math.max(32, ta.scrollHeight));
+    ta.style.height = h + 'px';
+  }
+
+  function autoSizeReplayValues() {
+    autoSizeTextarea($('replayValues'));
+  }
+
+  /* 值框下方的一行说明：与原值相同 / 将改成什么 / 共 N 个值（去重） */
+  function renderValuesInfoInto(box, p, text) {
+    if (!box) return;
+    var raw = rawReplayLines(text);
+    var uniq = parseReplayValues(text);
+    box.textContent = '';
+    if (!p) {
+      box.appendChild(el('span', 'rv-hint', '该请求没有可修改的参数，将原样重新发送一次'));
+      return;
+    }
+    if (uniq.length > 1) {
+      var dup = raw.length - uniq.length;
+      box.appendChild(el('span', 'rv-badge changed', '共 ' + uniq.length + ' 个值' + (dup > 0 ? '（已去重 ' + dup + ' 个）' : '')));
+      box.appendChild(el('span', 'rv-hint', '将依次发送 ' + uniq.length + ' 次并合并为一张表'));
+      return;
+    }
+    var v = uniq[0];
+    if (v === undefined || v === '') {
+      box.appendChild(el('span', 'rv-hint', '填 1 个值 = 发送 1 次；每行 1 个值 = 批量逐个查询并合并'));
+      return;
+    }
+    if (String(v) === String(p.value)) {
+      box.appendChild(el('span', 'rv-hint', '与原值相同，将原样发送 1 次' + (isPagingParam(p) ? '；可调大「发送次数」连续翻页' : '')));
+    } else {
+      box.appendChild(el('span', 'rv-badge changed', '将把 ' + p.key + ' 改为 ' + shortValue(v, 26)));
+      box.appendChild(el('span', 'rv-hint', isPagingParam(p) ? '发送 1 次；调大「发送次数」可按步长连续翻页' : '发送 1 次'));
+    }
+  }
+
+  function updateReplayValuesInfo() {
+    var ta = $('replayValues');
+    renderValuesInfoInto($('replayValuesInfo'), selectedReplayParam(), ta ? ta.value : '');
+  }
+
+  /* 已经被主参数 / 其他附加行占用的参数 id 集合 */
+  function usedParamIds(exceptRow) {
+    var used = Object.create(null);
+    if (exceptRow !== 'primary') {
+      var prim = selectedReplayParam();
+      if (prim) used[paramIdOf(prim)] = true;
+    }
+    state.replayExtraRows.forEach(function (r) {
+      if (r === exceptRow) return;
+      used[r.paramId] = true;
+    });
+    return used;
+  }
+
+  /* 附加参数行（「再改一个参数」）：默认 1 行，可继续添加，用于一次改多个参数 / 每页数量没识别出来时兜底 */
+  function renderExtraRows() {
+    var box = $('replayExtraRows');
+    if (!box) return;
+    box.textContent = '';
+    state.replayExtraRows.forEach(function (row, idx) {
+      var p = findParamById(row.paramId);
+      var wrap = el('div', 'replay-param-row');
+      wrap.dataset.idx = String(idx);
+
+      var selRow = el('div', 'replay-field');
+      selRow.appendChild(el('span', 'lbl', '参数'));
+      var sel = el('select', 'replay-select replay-extra-param');
+      sel.title = '再选一个要修改的参数（同一参数不能重复）';
+      var used = usedParamIds(row);
+      state.replayParamList.forEach(function (pp) {
+        var opt = el('option', '', paramOptionLabel(pp));
+        opt.value = paramIdOf(pp);
+        if (used[paramIdOf(pp)]) opt.disabled = true;
+        sel.appendChild(opt);
+      });
+      if (row.paramId) sel.value = row.paramId;
+      sel.addEventListener('change', function () {
+        row.paramId = sel.value;
+        var np = findParamById(row.paramId);
+        row.text = np ? np.value : '';
+        renderExtraRows();
+        updateReplayPreview();
+      });
+      selRow.appendChild(sel);
+      var rm = el('button', 'replay-row-remove', '×');
+      rm.type = 'button';
+      rm.title = '移除这个参数';
+      rm.setAttribute('aria-label', '移除这个参数');
+      rm.addEventListener('click', function () {
+        state.replayExtraRows.splice(idx, 1);
+        renderExtraRows();
+        updateReplayPreview();
+      });
+      selRow.appendChild(rm);
+      wrap.appendChild(selRow);
+
+      var origRow = el('div', 'replay-field');
+      origRow.appendChild(el('span', 'lbl', '原值'));
+      var orig = el('code', 'replay-orig replay-extra-orig' + (!p || p.value === '' ? ' empty' : ''), p ? (p.value === '' ? '（空）' : p.value) : '—');
+      orig.title = p ? '原值：' + (p.value === '' ? '（空）' : p.value) + '；点击恢复为原值' : '';
+      orig.addEventListener('click', function () {
+        if (!p) return;
+        row.text = p.value;
+        renderExtraRows();
+        updateReplayPreview();
+      });
+      origRow.appendChild(orig);
+      wrap.appendChild(origRow);
+
+      var valRow = el('div', 'replay-field top');
+      valRow.appendChild(el('span', 'lbl', '新值'));
+      var vwrap = el('div', 'replay-values-wrap');
+      var ta = el('textarea', 'replay-values replay-extra-values');
+      ta.rows = 1;
+      ta.spellcheck = false;
+      ta.placeholder = '新值；每行一个值 = 批量逐个查询并合并';
+      ta.value = row.text != null ? row.text : (p ? p.value : '');
+      ta.title = '填 1 个值：只改这个值重新发送；每行 1 个值：依次用每个值请求并合并成一张表（Ctrl / ⌘ + Enter 直接发送）';
+      var info = el('div', 'replay-values-info');
+      ta.addEventListener('input', function () {
+        row.text = ta.value;
+        autoSizeTextarea(ta);
+        renderValuesInfoInto(info, p, ta.value);
+        updateReplayPreview();
+      });
+      ta.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+          ev.preventDefault();
+          runReplay();
+        }
+      });
+      vwrap.appendChild(ta);
+      vwrap.appendChild(info);
+      valRow.appendChild(vwrap);
+      wrap.appendChild(valRow);
+
+      box.appendChild(wrap);
+      autoSizeTextarea(ta);
+      renderValuesInfoInto(info, p, ta.value);
+    });
+    var addBtn = $('replayAddParamBtn');
+    if (addBtn) {
+      var usedAll = usedParamIds(null);
+      var left = state.replayParamList.filter(function (pp) { return !usedAll[paramIdOf(pp)]; });
+      addBtn.hidden = !left.length;
+      addBtn.title = left.length
+        ? '一次改多个参数（例如每页数量没被自动识别时，在这里再加一个参数手动改）'
+        : '所有参数都已经在修改列表里了';
+    }
+  }
+
+  /* 添加一行附加参数：优先选未使用的每页数量参数，其次第一个非空参数，再其次第一个参数 */
+  function addExtraParamRow() {
+    var used = usedParamIds(null);
+    var left = state.replayParamList.filter(function (pp) { return !used[paramIdOf(pp)]; });
+    if (!left.length) {
+      toast('所有参数都已经在修改列表里了');
+      return;
+    }
+    var pick = null;
+    for (var i = 0; i < left.length; i++) { if (left[i].kind === 'size') { pick = left[i]; break; } }
+    if (!pick) {
+      for (var j = 0; j < left.length; j++) { if (left[j].value !== '') { pick = left[j]; break; } }
+    }
+    if (!pick) pick = left[0];
+    state.replayExtraRows.push({ paramId: paramIdOf(pick), text: pick.value });
+    renderExtraRows();
+    updateReplayPreview();
+    var tas = document.querySelectorAll('#replayExtraRows .replay-extra-values');
+    if (tas.length) {
+      try { tas[tas.length - 1].focus(); } catch (e) {}
+    }
+  }
+
+  /* 把选中的参数回填到「原值 / 新值 / 起始值 / 步长」，并按是否页码参数切换翻页输入是否可用 */
+  function fillReplayParamUi(resetValues) {
+    var p = selectedReplayParam();
+    var paging = isPagingParam(p);
+    var orig = $('replayOrigValue');
+    if (orig) {
+      orig.textContent = p ? (p.value === '' ? '（空）' : p.value) : '—';
+      orig.title = p ? '原值：' + (p.value === '' ? '（空）' : p.value) + '；点击恢复为原值' : '';
+      orig.classList.toggle('empty', !p || p.value === '');
+    }
+    if (resetValues) {
+      if ($('replayValues')) $('replayValues').value = p ? p.value : '';
+      if (paging) {
+        $('replayStart').value = p && /^-?\d+$/.test(p.value) ? p.value : '1';
+        $('replayStep').value = String(p && p.step ? p.step : 1);
+      } else {
+        $('replayStart').value = '1';
+        $('replayStep').value = '1';
+      }
+    }
+    ['replayStart', 'replayStep', 'replayMax'].forEach(function (id) {
+      var input = $(id);
+      if (input) input.disabled = !paging;
+    });
+    var sec = $('replayRangeSec');
+    if (sec) sec.classList.toggle('is-off', !paging);
+    var hint = $('replayRangeHint');
+    if (hint) hint.textContent = paging
+      ? '仅对页码 / 偏移参数生效'
+      : (p ? '当前参数不是页码参数：直接在「新值」里填，多行 = 批量' : '没有可修改的参数');
+    autoSizeReplayValues();
+    updateReplayValuesInfo();
+    renderExtraRows();
+  }
+
   function openReplayPanel() {
     if (!state.current || !state.current.request || !state.current.request.url) {
       toast('该记录没有捕获到请求信息，无法重放');
       return;
     }
-    var cands = detectPaging(state.current.request);
-    state.replayCandidates = cands;
+    var req = state.current.request;
+    var all = detectAllParams(req);
+    state.replayParams = all;
+    state.replayCandidates = all.filter(function (p) { return p.kind === 'page' || p.kind === 'offset'; });
+    var sizeCands = all.filter(function (p) { return p.kind === 'size'; });
+    state.replaySizes = sizeCands;
+    state.replaySize = sizeCands[0] || null;
+    state.replayExtraRows = [];
+
+    /* 下拉排序：页码 / 偏移 → 每页数量 → 有值参数 → 空值参数（同组保持请求里的原始顺序） */
+    var rank = function (p) {
+      if (p.kind === 'page' || p.kind === 'offset') return 0;
+      if (p.kind === 'size') return 1;
+      return p.value !== '' ? 2 : 3;
+    };
+    var ordered = all.map(function (p, i) { return { p: p, i: i }; }).sort(function (a, b) {
+      return (rank(a.p) - rank(b.p)) || (a.i - b.i);
+    }).map(function (x) { return x.p; });
+    state.replayParamList = ordered;
+
     var sel = $('replayParam');
     sel.textContent = '';
-    cands.forEach(function (c, i) {
-      var opt = el('option', '', whereLabel(c.where) + ' ' + c.key + '（' + (c.mode === 'offset' ? '偏移' : '页码') + '，当前 ' + c.value + '）');
+    ordered.forEach(function (p, i) {
+      var opt = el('option', '', paramOptionLabel(p));
       opt.value = String(i);
       sel.appendChild(opt);
     });
-    if (!cands.length) {
-      var opt0 = el('option', '', '（未识别到分页参数，可只重放一次）');
+    if (!ordered.length) {
+      var opt0 = el('option', '', '（没有可修改的参数，将原样重发）');
       opt0.value = '';
       sel.appendChild(opt0);
     }
-    var first = cands[0] || null;
-    sel.value = first ? '0' : '';
-    $('replayStart').value = first ? String(first.value) : '1';
-    $('replayStep').value = String(first && first.step ? first.step : 1);
-    $('replayMax').value = cands.length ? '10' : '1';
+    if ($('replayParamCount')) $('replayParamCount').textContent = ordered.length ? '共 ' + ordered.length + ' 个参数' : '';
+
+    /* 默认选中：页码 / 偏移参数 → 第一个非空普通参数 → 第一个参数 */
+    var defIdx = -1;
+    var i;
+    for (i = 0; i < ordered.length; i++) {
+      if (ordered[i].kind === 'page' || ordered[i].kind === 'offset') { defIdx = i; break; }
+    }
+    if (defIdx === -1) {
+      for (i = 0; i < ordered.length; i++) {
+        if (ordered[i].kind !== 'size' && ordered[i].value !== '') { defIdx = i; break; }
+      }
+    }
+    if (defIdx === -1 && ordered.length) defIdx = 0;
+    sel.value = defIdx >= 0 ? String(defIdx) : '';
+
+    $('replayMax').value = '1';
     $('replayDelay').value = '300';
     $('replayForce').checked = false;
-    var sizeCands = detectPageSize(state.current.request);
-    state.replaySizes = sizeCands;
-    state.replaySize = sizeCands[0] || null;
+
     if (state.replaySize) {
       $('replaySizeRow').hidden = false;
       $('replaySize').value = String(state.replaySize.value);
@@ -2244,14 +2974,16 @@
       $('replaySizeKey').textContent = '';
     }
 
-    /* 载入上次保存的方案（翻页参数 / 起始 / 步长 / 页数 / 每页数量 / 间隔 / 重复页继续） */
+    fillReplayParamUi(true);
+
+    /* 载入上次保存的方案（参数 / 附加参数 / 起始 / 步长 / 次数 / 每页数量 / 间隔 / 重复页继续） */
     var meta = findEntry(state.currentId);
-    var plan = planOfUrl((meta && meta.url) || state.current.request.url);
+    var plan = planOfUrl((meta && meta.url) || req.url);
     var planMatched = false;
     if (plan) {
-      if (plan.param && cands.length) {
-        for (var pi = 0; pi < cands.length; pi++) {
-          if (cands[pi].where === plan.param.where && cands[pi].key === plan.param.key) {
+      if (plan.param && ordered.length) {
+        for (var pi = 0; pi < ordered.length; pi++) {
+          if (ordered[pi].where === plan.param.where && ordered[pi].key === plan.param.key) {
             sel.value = String(pi);
             planMatched = true;
             break;
@@ -2259,8 +2991,22 @@
         }
       }
       if (planMatched) {
-        if (plan.start != null && isFinite(Number(plan.start))) $('replayStart').value = String(plan.start);
-        if (plan.step != null && isFinite(Number(plan.step)) && Number(plan.step) !== 0) $('replayStep').value = String(plan.step);
+        fillReplayParamUi(true);
+        var pp = ordered[Number(sel.value)];
+        if (isPagingParam(pp)) {
+          if (plan.start != null && isFinite(Number(plan.start))) $('replayStart').value = String(plan.start);
+          if (plan.step != null && isFinite(Number(plan.step)) && Number(plan.step) !== 0) $('replayStep').value = String(plan.step);
+          if ($('replayValues') && plan.start != null && isFinite(Number(plan.start))) $('replayValues').value = String(plan.start);
+        }
+      }
+      if (Array.isArray(plan.extra) && plan.extra.length) {
+        var primNow = selectedReplayParam();
+        plan.extra.forEach(function (ex) {
+          var ep = findParamById(ex.where + ':' + ex.key);
+          if (!ep || sameParam(ep, primNow)) return;
+          if (state.replayExtraRows.some(function (r) { return r.paramId === paramIdOf(ep); })) return;
+          state.replayExtraRows.push({ paramId: paramIdOf(ep), text: ex.value != null ? String(ex.value) : ep.value });
+        });
       }
       if (plan.max != null && isFinite(Number(plan.max)) && Number(plan.max) >= 1) $('replayMax').value = String(Math.min(100, Math.trunc(Number(plan.max))));
       if (state.replaySize && plan.size != null && isFinite(Number(plan.size)) && Number(plan.size) > 0) $('replaySize').value = String(plan.size);
@@ -2269,19 +3015,187 @@
     }
     $('replayPlanBtn').hidden = !plan;
 
+    fillReplayParamUi(false);
+
     var kind = state.current.kind || 'json';
-    var hint = cands.length
-      ? '将按参数递增请求多页并自动合并；每页失败自动重试 2 次，失败页跳过继续，遇到空页 / 重复页 / 不足一页自动停止。页数填 1 即只重放一次。'
-      : '未识别到 page / offset 等分页参数：页数填 1 可重放当前请求一次。';
-    if (kind === 'html' || kind === 'hybrid') hint += ' 当前为 HTML 表格 / 混合响应，将按所选数据表解析每页表格后合并。';
-    if (state.replaySize) hint += ' 可修改「每页数量」后重新发包（例如改成 100）。';
-    if (plan) hint += ' 已载入上次方案' + (planMatched || !plan.param ? '' : '（翻页参数已变化）') + '，可点「按方案抓取并导出」。';
+    var hint = '';
+    if (ordered.length > 1) hint += '在「参数」里选要改的参数：填 1 个值发 1 次；每行 1 个值会依次查询并合并成一张表；点「再改一个参数」可一次改多个。';
+    else if (!ordered.length) hint += '该请求没有可修改的参数：可直接重新发送当前请求一次。';
+    if (state.replaySize) hint += ' 改「每页数量」可一次拿更多行（例如 10 → 100）。';
+    if (kind === 'html' || kind === 'hybrid') hint += ' 当前为 HTML 表格 / 混合响应，按所选数据表解析后合并。';
+    if (plan) hint += ' 已载入上次方案' + (planMatched || !plan.param ? '' : '（参数已变化）') + '，可点「按方案重发并导出」。';
     $('replayHint').textContent = hint;
     $('replayStatus').textContent = '';
     $('replayPanel').hidden = false;
+    autoSizeReplayValues();
+    updateReplayValuesInfo();
+    updateReplayPreview();
   }
 
-  function buildReplayRequest(req, cand, val, sizeCand, sizeVal) {
+  /*
+   * 收集当前要改的「参数行」：主行（#replayParam + #replayValues）在前，附加行在后。
+   * 每行：{ param, primary, paging, values:[...], single, batch }
+   */
+  function collectReplayRows() {
+    var rows = [];
+    var prim = selectedReplayParam();
+    if (prim) {
+      var text = $('replayValues') ? $('replayValues').value : '';
+      var vals = parseReplayValues(text);
+      var paging = isPagingParam(prim);
+      var single = vals.length ? vals[0] : '';
+      if (paging && single === '') single = String($('replayStart').value || '1');
+      rows.push({
+        param: prim, primary: true, paging: paging,
+        values: vals.length > 1 ? vals : [single], single: single, batch: vals.length > 1
+      });
+    }
+    state.replayExtraRows.forEach(function (r) {
+      var p = findParamById(r.paramId);
+      if (!p) return;
+      var vals = parseReplayValues(r.text || '');
+      var single = vals.length ? vals[0] : '';
+      if (single === '') single = p.value;
+      rows.push({
+        param: p, primary: false, paging: false,
+        values: vals.length > 1 ? vals : [single], single: single, batch: vals.length > 1
+      });
+    });
+    return rows;
+  }
+
+  /* 读取面板里当前的参数值（打开预览与真正发送共用同一套兜底逻辑） */
+  function replayFormValues() {
+    var rows = collectReplayRows();
+    var param = selectedReplayParam();
+    var prim = rows.length ? rows[0] : null;
+    var paging = !!(param && isPagingParam(param));
+    var start = parseInt($('replayStart').value, 10);
+    if (!isFinite(start)) start = param && /^-?\d+$/.test(param.value) ? Number(param.value) : 1;
+    var step = parseInt($('replayStep').value, 10);
+    if (!isFinite(step) || step === 0) step = param && param.step ? param.step : 1;
+    var max = parseInt($('replayMax').value, 10);
+    if (!isFinite(max) || max < 1) max = 1;
+    if (max > 100) max = 100;
+    var delay = parseInt($('replayDelay') ? $('replayDelay').value : '300', 10);
+    if (!isFinite(delay) || delay < 0) delay = 300;
+    if (delay > 5000) delay = 5000;
+    var force = !!($('replayForce') && $('replayForce').checked);
+    var sizeCand = state.replaySize || null;
+    var sizeVal = null;
+    if (sizeCand && !$('replaySizeRow').hidden) {
+      var sv = parseInt($('replaySize').value, 10);
+      if (isFinite(sv) && sv > 0) sizeVal = sv;
+    }
+    var primaryBatch = !!(prim && prim.batch);
+    var single = prim ? prim.single : '';
+    var numeric = /^-?\d+$/.test(single);
+    if (paging && !primaryBatch && numeric) start = Number(single);
+    var batchRows = rows.filter(function (r) { return r.batch; });
+    return {
+      rows: rows, param: param, cand: param, paging: paging,
+      batch: batchRows.length > 0, batchRows: batchRows,
+      values: prim ? prim.values : [],
+      single: single, numeric: numeric,
+      start: start, step: step, max: max, delay: delay, force: force,
+      sizeCand: sizeCand, sizeVal: sizeVal
+    };
+  }
+
+  /* 批量查询的总次数：单个批量行 = 值的个数；多个批量行 = 笛卡尔积（上限 100） */
+  function replayBatchTotal(f) {
+    if (!f.batchRows.length) return 0;
+    var total = 1;
+    f.batchRows.forEach(function (r) { total *= r.values.length; });
+    return Math.min(100, total);
+  }
+
+  /* 预览里的短地址：只留 方法 + 地址 */
+  function shortReqLabel(method, url) {
+    var label = method + ' ' + String(url || '');
+    if (label.length > 120) label = label.slice(0, 117) + '…';
+    return label;
+  }
+
+  /*
+   * 实时预览「原请求 → 改后请求」以及改动了哪些参数，
+   * 让「改参数重发」所见即所得，不用先发出去才知道改成了什么。
+   */
+  function updateReplayPreview() {
+    if (!state.current || !state.current.request) return;
+    var req = state.current.request;
+    var f = replayFormValues();
+    var fromEl = $('replayFrom');
+    var toEl = $('replayTo');
+    var diffEl = $('replayDiff');
+    if (!fromEl || !toEl || !diffEl) return;
+    var origMethod = String(req.method || 'GET').toUpperCase();
+
+    /* 第一次发送会用到的参数值（批量行取第一个值） */
+    var firstAssigns = f.rows.map(function (r) {
+      var v = r.batch ? r.values[0] : (r.primary && f.paging && f.numeric && !f.batch ? f.start : r.single);
+      return { param: r.param, val: v };
+    });
+    var built = buildReplayRequest(req, firstAssigns, f.sizeCand, f.sizeVal);
+    fromEl.textContent = shortReqLabel(origMethod, req.url);
+    fromEl.title = origMethod + ' ' + req.url;
+    var toLabel = shortReqLabel(built.method, built.url);
+    if (built.body && built.method !== 'GET' && built.method !== 'HEAD') {
+      var bodyText = String(built.body);
+      toLabel += ' · 体 ' + (bodyText.length > 90 ? bodyText.slice(0, 89) + '…' : bodyText);
+    } else if (origMethod !== built.method) {
+      toLabel += ' · 体已清空';
+    }
+    toEl.textContent = toLabel;
+    toEl.title = built.method + ' ' + built.url + (built.body && built.method !== 'GET' && built.method !== 'HEAD' ? '\n请求体：' + built.body : '');
+
+    diffEl.textContent = '';
+    var chips = [];
+    var changed = false;
+    if (f.sizeCand && f.sizeVal != null && !f.rows.some(function (r) { return sameParam(r.param, f.sizeCand); })) {
+      var sizeSame = Number(f.sizeCand.value) === Number(f.sizeVal);
+      chips.push({ text: '每页数量 ' + f.sizeCand.key + '：' + f.sizeCand.value + (sizeSame ? '（不变）' : ' → ' + f.sizeVal), changed: !sizeSame });
+      if (!sizeSame) changed = true;
+    }
+    f.rows.forEach(function (r) {
+      var origVal = r.param.value === '' ? '（空）' : r.param.value;
+      if (r.batch) {
+        chips.push({ text: r.param.key + '：' + origVal + ' → ' + r.values.length + ' 个值（逐个发送并合并）', changed: true });
+        changed = true;
+      } else if (r.primary && f.paging && f.numeric) {
+        if (f.max > 1) {
+          var last = f.start + (f.max - 1) * f.step;
+          chips.push({ text: r.param.key + '：' + f.start + ' → ' + last + '（共 ' + f.max + ' 次）', changed: true });
+          changed = true;
+        } else {
+          var pSame = Number(r.param.value) === Number(f.start);
+          chips.push({ text: r.param.key + '：' + origVal + (pSame ? '（不变）' : ' → ' + f.start), changed: !pSame });
+          if (!pSame) changed = true;
+        }
+      } else {
+        var vSame = String(r.param.value) === String(r.single);
+        chips.push({ text: r.param.key + '：' + origVal + (vSame ? '（不变）' : ' → ' + shortValue(r.single, 32)), changed: !vSame });
+        if (!vSame) changed = true;
+      }
+    });
+    if (!chips.length) {
+      diffEl.appendChild(el('span', 'replay-diff-none', '没有可修改的参数，将原样重新发送一次'));
+    } else if (!changed && f.max === 1) {
+      chips.forEach(function (c) { diffEl.appendChild(el('span', 'replay-diff-chip', c.text)); });
+      diffEl.appendChild(el('span', 'replay-diff-none', '· 参数未改动，将原样重发一次'));
+    } else {
+      chips.forEach(function (c) {
+        diffEl.appendChild(el('span', 'replay-diff-chip' + (c.changed ? ' changed' : ''), c.text));
+      });
+    }
+    var batchCount = replayBatchTotal(f);
+    $('replayRunBtn').textContent = f.batch
+      ? '批量查询 ' + batchCount + (f.batchRows.length > 1 ? ' 组' : ' 个值') + '并合并'
+      : (f.paging && f.max > 1 ? '连续发送 ' + f.max + ' 次并合并' : '重新发送');
+  }
+
+  /* assigns: [{ param, val }] —— 一次请求要改的若干参数（参数行 1 行或多行） */
+  function buildReplayRequest(req, assigns, sizeCand, sizeVal) {
     var url = new URL(req.url);
     var method = String(req.method || 'GET').toUpperCase();
     var headers = {};
@@ -2303,18 +3217,26 @@
     }
     var apply = function (c, v) {
       if (!c || v === undefined || v === null) return;
-      if (c.where === 'query') { url.searchParams.set(c.key, String(v)); return; }
+      var str = String(v);
+      if (c.where === 'query') { url.searchParams.set(c.key, str); return; }
       if (c.where === 'body' && jsonObj) {
         var orig = jsonObj[c.key];
-        if (typeof orig === 'number') jsonObj[c.key] = Number(v);
-        else if (typeof orig === 'string') jsonObj[c.key] = String(v);
-        else jsonObj[c.key] = typeof v === 'number' ? v : String(v);
+        if (typeof orig === 'number') jsonObj[c.key] = Number(str);
+        else if (typeof orig === 'boolean') jsonObj[c.key] = (str === 'true' || str === '1');
+        else if (orig && typeof orig === 'object') {
+          try { jsonObj[c.key] = JSON.parse(str); } catch (e) { jsonObj[c.key] = str; }
+        } else jsonObj[c.key] = str;
         return;
       }
-      if (c.where === 'form' && formParams) formParams.set(c.key, String(v));
+      if (c.where === 'form' && formParams) formParams.set(c.key, str);
     };
-    apply(cand, val);
-    apply(sizeCand, sizeVal);
+    var usedSize = false;
+    (assigns || []).forEach(function (a) {
+      if (!a || !a.param) return;
+      if (sameParam(a.param, sizeCand)) usedSize = true;
+      apply(a.param, a.val);
+    });
+    if (!usedSize) apply(sizeCand, sizeVal);
     if (jsonObj) body = JSON.stringify(jsonObj);
     else if (formParams) body = formParams.toString();
     if (method === 'GET' || method === 'HEAD') body = undefined;
@@ -2386,13 +3308,18 @@
       if (tables[i].path === path) { wanted = tables[i]; break; }
     }
     if (!wanted) {
-      /* 路径对不上时：优先第一个 HTML 表，其次最大表（兼容翻页合并条目与原表 path 变化） */
+      /* 路径对不上时：优先第一个 HTML 表，其次最大表（兼容合并条目与原表 path 变化） */
       for (i = 0; i < tables.length; i++) {
         if (tables[i].kind === 'html') { wanted = tables[i]; break; }
       }
       if (!wanted) wanted = tables[0];
     }
     if (!wanted) return { rows: [], columns: null, kind: 'none' };
+    /* 单条记录兜底表（kind=object）：只有原表路径与它一致时才当数据；
+       否则说明本次响应里没有原表（例如列表为空），返回空行而不是把整个对象当一行 */
+    if (wanted.kind === 'object' && path && path !== wanted.path) {
+      return { rows: [], columns: null, kind: 'none' };
+    }
     if (wanted.kind === 'html') {
       var cols = (wanted.columns || []).slice();
       var objs = (wanted.data || []).map(function (line) {
@@ -2420,30 +3347,78 @@
       toast('该记录没有捕获到请求信息');
       return false;
     }
-    var selVal = $('replayParam').value;
-    var cand = selVal !== '' && state.replayCandidates[Number(selVal)] ? state.replayCandidates[Number(selVal)] : null;
-    var start = parseInt($('replayStart').value, 10);
-    if (!isFinite(start)) start = cand ? cand.value : 1;
-    var step = parseInt($('replayStep').value, 10);
-    if (!isFinite(step) || step === 0) step = cand && cand.step ? cand.step : 1;
-    var max = parseInt($('replayMax').value, 10);
-    if (!isFinite(max) || max < 1) max = 1;
-    if (max > 100) max = 100;
-    var delay = parseInt($('replayDelay') ? $('replayDelay').value : '300', 10);
-    if (!isFinite(delay) || delay < 0) delay = 300;
-    if (delay > 5000) delay = 5000;
-    var force = !!($('replayForce') && $('replayForce').checked);
-    var sizeCand = state.replaySize || null;
-    var sizeVal = null;
-    if (sizeCand && !$('replaySizeRow').hidden) {
-      var sv = parseInt($('replaySize').value, 10);
-      if (isFinite(sv) && sv > 0) sizeVal = sv;
-    }
+    var fv = replayFormValues();
+    var param = fv.param;
+    var delay = fv.delay;
+    var force = fv.force;
+    var sizeCand = fv.sizeCand;
+    var sizeVal = fv.sizeVal;
     var cfg = currentConfig();
-    /* 从「翻页合并」生成的条目再次重放时，沿用合并前的数据表路径 */
-    var path = (state.current && state.current.replayPath) || (cfg ? cfg.path : '$');
+    /* 从「翻页合并 / 批量合并」生成的条目再次重发时，沿用合并前的数据表路径（sourcePath） */
+    var path = (state.current && (state.current.sourcePath || state.current.replayPath)) || (cfg ? cfg.path : '$');
     var meta = findEntry(state.currentId);
-    saveReplayPlan((meta && meta.url) || req.url, cand, start, step, max, sizeVal, delay, force);
+    saveReplayPlan((meta && meta.url) || req.url, param, fv.start, fv.step, fv.max, sizeVal, delay, force,
+      fv.rows.filter(function (r) { return !r.primary; }));
+
+    /*
+     * 生成要依次发送的请求序列，每项 { assigns: [{ param, val }], label }：
+     *   页码模式：主参数按 起始值 + i × 步长 递增，附加参数固定为各自的单值；
+     *   批量值：每行一个值，按行取值的组合依次发送（多行都批量时按笛卡尔积，上限 100）；
+     *   单次：所有参数行各取单值发 1 次。
+     */
+    var batchMode = fv.batch;
+    var batchUnit = fv.batchRows.length > 1 ? '组' : '个值';
+    var seq = [];
+    var seqCapped = false;
+    if (fv.paging && fv.numeric && !batchMode) {
+      for (var si = 0; si < fv.max; si++) {
+        var pv = fv.start + si * fv.step;
+        var pagingAssigns = fv.rows.map(function (r) {
+          return { param: r.param, val: r.primary ? pv : r.single };
+        });
+        seq.push({ assigns: pagingAssigns, label: '第 ' + (si + 1) + ' / ' + fv.max + ' 页（' + param.key + '=' + pv + '）' });
+      }
+    } else if (batchMode) {
+      var lists = fv.rows.map(function (r) { return r.batch ? r.values : [r.single]; });
+      var totalAll = 1;
+      for (var li = 0; li < lists.length; li++) totalAll *= lists[li].length;
+      var count = Math.min(100, totalAll);
+      seqCapped = totalAll > 100;
+      for (var ci = 0; ci < count; ci++) {
+        var rem = ci;
+        var combo = [];
+        for (var k = lists.length - 1; k >= 0; k--) {
+          combo[k] = lists[k][rem % lists[k].length];
+          rem = Math.floor(rem / lists[k].length);
+        }
+        var batchAssigns = fv.rows.map(function (r, ri) { return { param: r.param, val: combo[ri] }; });
+        var label;
+        if (fv.batchRows.length === 1) {
+          var bIdx = fv.rows.indexOf(fv.batchRows[0]);
+          label = '第 ' + (ci + 1) + ' / ' + count + ' 个值（' + fv.batchRows[0].param.key + '=' + shortValue(combo[bIdx], 22) + '）';
+        } else {
+          label = '第 ' + (ci + 1) + ' / ' + count + ' 组（' + fv.rows.map(function (r, ri) {
+            return r.param.key + '=' + shortValue(combo[ri], 14);
+          }).join(' · ') + '）';
+        }
+        seq.push({ assigns: batchAssigns, label: label });
+      }
+    } else {
+      var singleAssigns = fv.rows.map(function (r) { return { param: r.param, val: r.single }; });
+      seq.push({
+        assigns: singleAssigns,
+        label: fv.rows.length ? fv.rows.map(function (r) { return r.param.key + '=' + shortValue(r.single, 28); }).join(' · ') : '重放'
+      });
+    }
+    var total = seq.length;
+
+    /* 合并结果里要作为「来源列」的参数：批量行全部带上；单次重发只改了主参数时也带上 */
+    var srcRows = [];
+    if (batchMode) {
+      srcRows = fv.rows.filter(function (r) { return r.batch; });
+    } else if (!fv.paging && param) {
+      srcRows = fv.rows.filter(function (r) { return r.primary && String(r.single) !== String(r.param.value); });
+    }
 
     var controller = new AbortController();
     state.replayAbort = controller;
@@ -2458,17 +3433,18 @@
     var pages = 0;
     var failedPages = 0;
     var failedStreak = 0;
+    var emptyValues = 0;
     var firstCount = 0;
     var stopReason = '';
     var seenSig = new Set();
     var anyHtml = false;
     var MAX_RETRY = 2;
     try {
-      for (var i = 0; i < max; i++) {
+      for (var i = 0; i < total; i++) {
         if (controller.signal.aborted) { stopReason = '已取消'; break; }
-        var val = start + i * step;
-        var built = buildReplayRequest(req, cand, val, sizeCand, sizeVal);
-        var label = '第 ' + (i + 1) + ' / ' + max + ' 页' + (cand ? '（' + cand.key + '=' + val + '）' : '（重放）');
+        var item = seq[i];
+        var built = buildReplayRequest(req, item.assigns, sizeCand, sizeVal);
+        var label = item.label;
         if (i > 0 && delay > 0) {
           $('replayStatus').textContent = '等待 ' + delay + 'ms 后抓取' + label + '… 已合并 ' + rows.length + ' 行';
           await replaySleep(delay, controller.signal);
@@ -2510,7 +3486,7 @@
           attempt++;
           if (attempt > MAX_RETRY) break;
           var wait = 300 * attempt + 200;
-          $('replayStatus').textContent = '第 ' + (i + 1) + ' 页失败（' + lastErr + '），' + wait + 'ms 后重试（' + attempt + ' / ' + MAX_RETRY + '）…';
+          $('replayStatus').textContent = '第 ' + (i + 1) + ' 次失败（' + lastErr + '），' + wait + 'ms 后重试（' + attempt + ' / ' + MAX_RETRY + '）…';
           await replaySleep(wait, controller.signal);
           if (controller.signal.aborted) { lastErr = '已取消'; break; }
         }
@@ -2518,17 +3494,21 @@
         if (!page) {
           failedPages++;
           failedStreak++;
-          if (failedStreak >= 3) { stopReason = '连续 ' + failedStreak + ' 页失败（' + lastErr + '），已停止'; break; }
-          if (!cand || i + 1 >= max) {
+          if (failedStreak >= 3) { stopReason = '连续 ' + failedStreak + ' 次失败（' + lastErr + '），已停止'; break; }
+          if (!batchMode && (!param || i + 1 >= total)) {
             stopReason = i > 0 ? '第 ' + (i + 1) + ' 页失败（' + lastErr + '）' : '请求失败：' + lastErr;
             break;
           }
-          /* 失败页跳过，继续抓下一页 */
+          /* 失败跳过，继续下一个值 / 下一页 */
           continue;
         }
-        if (!page.rows.length) { stopReason = page.reason || ('第 ' + (i + 1) + ' 页没有数据行'); break; }
+        if (!page.rows.length) {
+          if (batchMode) { emptyValues++; failedStreak = 0; continue; }
+          stopReason = page.reason || ('第 ' + (i + 1) + ' 页没有数据行');
+          break;
+        }
         var sig = pageSignature(page.rows, page.columns);
-        if (seenSig.has(sig) && !force) {
+        if (!batchMode && seenSig.has(sig) && !force) {
           stopReason = '第 ' + (i + 1) + ' 页内容与前面重复（接口可能忽略分页参数；可勾选「重复页也继续」）';
           break;
         }
@@ -2536,11 +3516,35 @@
         failedStreak = 0;
         if (page.kind === 'html') anyHtml = true;
         if (i === 0) firstCount = page.rows.length;
-        rows = rows.concat(page.rows);
+        var addRows = page.rows;
+        if (srcRows.length) {
+          addRows = page.rows.map(function (r) {
+            var o = {};
+            srcRows.forEach(function (sr) {
+              var sv = '';
+              item.assigns.forEach(function (a) {
+                if (sameParam(a.param, sr.param)) sv = a.val;
+              });
+              o[sr.param.key] = sv;
+            });
+            if (r && typeof r === 'object' && !Array.isArray(r)) {
+              for (var k in r) {
+                if (!Object.prototype.hasOwnProperty.call(r, k) || Object.prototype.hasOwnProperty.call(o, k)) continue;
+                o[k] = r[k];
+              }
+            } else {
+              o.value = r;
+            }
+            return o;
+          });
+        }
+        rows = rows.concat(addRows);
         pages++;
-        if (!cand) { stopReason = '已重放一次'; break; }
-        if (i > 0 && page.rows.length < firstCount) { stopReason = '已到最后一页'; break; }
-        if (max === 1) { stopReason = '已抓取 1 页'; break; }
+        if (!batchMode) {
+          if (!param) { stopReason = '已重放一次'; break; }
+          if (i > 0 && page.rows.length < firstCount) { stopReason = '已到最后一页'; break; }
+          if (total === 1) { stopReason = fv.paging ? '已抓取 1 页' : '已重放一次'; break; }
+        }
       }
     } finally {
       state.replayRunning = false;
@@ -2552,10 +3556,19 @@
 
     if (!rows.length) {
       $('replayStatus').textContent = '未抓到数据：' + (stopReason || '未知原因');
-      toast('翻页抓取未获得数据：' + (stopReason || '未知原因'));
+      toast('重发未获得数据：' + (stopReason || '未知原因'));
       return false;
     }
-    var failNote = failedPages ? '，失败 ' + failedPages + ' 页' : '';
+    var failNote = failedPages ? '，失败 ' + failedPages + (batchMode ? ' ' + batchUnit : ' 页') : '';
+    var statusText;
+    if (batchMode) {
+      statusText = '完成：' + pages + ' / ' + total + ' ' + batchUnit + '，共 ' + rows.length + ' 行' +
+        (emptyValues ? '（无数据 ' + emptyValues + ' ' + batchUnit + '）' : '') +
+        (seqCapped ? '（超过 100 ' + batchUnit + '，已截断）' : '') +
+        failNote + (stopReason ? '（' + stopReason + '）' : '');
+    } else {
+      statusText = '完成：' + pages + (fv.paging || !param ? ' 页' : ' 次') + '，共 ' + rows.length + ' 行' + failNote + (stopReason ? '（' + stopReason + '）' : '');
+    }
     var entry = {
       id: 'r' + (++state.replaySeq) + '-' + Date.now().toString(36),
       url: req.url,
@@ -2572,16 +3585,237 @@
       local: true,
       replayPages: pages,
       replayFailed: failedPages,
+      replayBatch: batchMode ? total : 0,
+      replayParamKey: param ? param.key : '',
       replayPath: '$',
       sourcePath: path
     };
     state.localEntries.push(entry);
     state.entries = mergeEntries(state.entries);
-    $('replayStatus').textContent = '完成：' + pages + ' 页，共 ' + rows.length + ' 行' + failNote + (stopReason ? '（' + stopReason + '）' : '');
+    $('replayStatus').textContent = statusText;
     renderAll();
     await selectEntry(entry.id);
-    toast('已合并 ' + pages + ' 页共 ' + rows.length + ' 行' + failNote + (stopReason ? ' · ' + stopReason : ''));
+    /* 重发完成后保持面板打开，方便看着结果继续改参数再发 */
+    if (!state.replayRunning && state.current && state.current.id === entry.id) {
+      $('replayPanel').hidden = false;
+      autoSizeReplayValues();
+      updateReplayPreview();
+    }
+    toast(batchMode
+      ? '已合并 ' + pages + ' ' + batchUnit + '共 ' + rows.length + ' 行' + (emptyValues ? '，无数据 ' + emptyValues + ' ' + batchUnit : '') + failNote + (stopReason ? ' · ' + stopReason : '')
+      : '已合并 ' + pages + ' 页共 ' + rows.length + ' 行' + failNote + (stopReason ? ' · ' + stopReason : ''));
     return true;
+  }
+
+  /* ---------------- 悬浮提示（自定义，替代慢半拍的原生 title） ---------------- */
+  function showTip(target) {
+    var tip = $('tooltip');
+    if (!tip || !target) return;
+    var text = target.getAttribute('data-tip');
+    if (!text) return;
+    tip.textContent = text;
+    tip.hidden = false;
+    var r = target.getBoundingClientRect();
+    var tw = tip.offsetWidth;
+    var th = tip.offsetHeight;
+    var vw = window.innerWidth || 360;
+    var vh = window.innerHeight || 640;
+    var left = r.left + r.width / 2 - tw / 2;
+    if (left < 8) left = 8;
+    if (left + tw > vw - 8) left = Math.max(8, vw - 8 - tw);
+    /* 默认显示在目标下方（避免挡住正在看的这一行），下方放不下再翻到上方 */
+    var below = true;
+    var top = r.bottom + 8;
+    if (top + th > vh - 6) {
+      below = false;
+      top = r.top - th - 8;
+    }
+    if (top < 6) top = 6;
+    tip.style.left = Math.round(left) + 'px';
+    tip.style.top = Math.round(top) + 'px';
+    tip.classList.toggle('below', below);
+  }
+
+  function hideTip() {
+    var tip = $('tooltip');
+    if (tip && !tip.hidden) tip.hidden = true;
+  }
+
+  function initTooltips() {
+    var current = null;
+    var find = function (node) {
+      return node && node.closest ? node.closest('[data-tip]') : null;
+    };
+    document.addEventListener('mouseover', function (ev) {
+      var t = find(ev.target);
+      if (!t) { current = null; hideTip(); return; }
+      if (t === current) return;
+      current = t;
+      showTip(t);
+    });
+    document.addEventListener('mouseout', function (ev) {
+      if (!current) return;
+      var to = ev.relatedTarget;
+      if (to && current.contains && current.contains(to)) return;
+      current = null;
+      hideTip();
+    });
+    document.addEventListener('focusin', function (ev) {
+      var t = find(ev.target);
+      if (t) { current = t; showTip(t); }
+    });
+    document.addEventListener('focusout', function () {
+      current = null;
+      hideTip();
+    });
+    window.addEventListener('scroll', hideTip, true);
+    window.addEventListener('resize', hideTip);
+    document.addEventListener('click', function () {
+      current = null;
+      hideTip();
+    }, true);
+  }
+
+  /* ---------------- 配置导出 / 导入 ---------------- */
+  var CONFIG_FORMAT = 'apisheet-config';
+  var CONFIG_VERSION = 1;
+
+  function countKeys(o) {
+    return o && typeof o === 'object' ? Object.keys(o).length : 0;
+  }
+
+  /* 只保留普通对象的键值，挡掉 __proto__ 之类的键 */
+  function cleanMap(obj) {
+    var out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    Object.keys(obj).forEach(function (k) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+      var v = obj[k];
+      if (v === null || v === undefined) return;
+      out[k] = v;
+    });
+    return out;
+  }
+
+  function mergeMap(dst, src) {
+    var out = cleanMap(dst);
+    var add = cleanMap(src);
+    Object.keys(add).forEach(function (k) { out[k] = add[k]; });
+    return out;
+  }
+
+  function buildConfigExport() {
+    var p = state.prefs;
+    return {
+      format: CONFIG_FORMAT,
+      version: CONFIG_VERSION,
+      app: 'ApiSheet',
+      exportedAt: new Date().toISOString(),
+      prefs: {
+        dedupe: !!p.dedupe,
+        dedupeMode: p.dedupeMode === 'path' ? 'path' : 'url',
+        redact: p.redact !== false,
+        cookies: p.cookies !== false,
+        persist: !!p.persist,
+        theme: THEMES.indexOf(p.theme) !== -1 ? p.theme : DEFAULT_THEME,
+        profiles: p.profiles || {},
+        plans: p.plans || {},
+        favorites: p.favorites || {},
+        blocked: p.blocked || {},
+        filterRules: p.filterRules || {}
+      }
+    };
+  }
+
+  /* 把 state.prefs 同步到设置面板控件（导入配置或重置后调用） */
+  function syncPrefsToUi() {
+    applyTheme(state.prefs.theme);
+    if ($('dedupeToggle')) $('dedupeToggle').checked = !!state.prefs.dedupe;
+    if ($('dedupeMode')) $('dedupeMode').value = state.prefs.dedupeMode === 'path' ? 'path' : 'url';
+    if ($('redactToggle')) $('redactToggle').checked = state.prefs.redact !== false;
+    if ($('cookieToggle')) $('cookieToggle').checked = state.prefs.cookies !== false;
+    if ($('persistToggle')) $('persistToggle').checked = !!state.prefs.persist;
+  }
+
+  function exportConfig() {
+    var data = buildConfigExport();
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+    downloadBlob(blob, 'apisheet-config-' + stamp() + '.json');
+    var p = data.prefs;
+    toast('已导出配置：字段记忆 ' + countKeys(p.profiles) + ' · 抓取方案 ' + countKeys(p.plans) + ' · 收藏 ' + countKeys(p.favorites) + ' · 屏蔽 ' + countKeys(p.blocked));
+  }
+
+  async function importConfigFile(file) {
+    var text;
+    try {
+      text = await file.text();
+    } catch (e) {
+      toast('读取配置文件失败');
+      return;
+    }
+    var data;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      toast('配置文件不是合法的 JSON');
+      return;
+    }
+    var src = data && typeof data === 'object' && data.prefs && typeof data.prefs === 'object' && !Array.isArray(data.prefs) ? data.prefs : null;
+    if (!src) {
+      toast('配置文件格式不对：缺少 prefs 字段（请用「导出配置」生成的文件）');
+      return;
+    }
+    var incProfiles = cleanMap(src.profiles);
+    var incPlans = cleanMap(src.plans);
+    var incFavs = cleanMap(src.favorites);
+    var incBlocked = cleanMap(src.blocked);
+    var incRules = cleanMap(src.filterRules);
+    var hasSwitch = typeof src.dedupe === 'boolean' || typeof src.redact === 'boolean' || typeof src.cookies === 'boolean' ||
+      typeof src.persist === 'boolean' || src.dedupeMode === 'path' || src.dedupeMode === 'url' || THEMES.indexOf(src.theme) !== -1;
+    if (!countKeys(incProfiles) && !countKeys(incPlans) && !countKeys(incFavs) && !countKeys(incBlocked) && !countKeys(incRules) && !hasSwitch) {
+      toast('配置文件里没有可导入的内容');
+      return;
+    }
+    var when = data.exportedAt ? String(data.exportedAt).replace('T', ' ').slice(0, 16) : '';
+    var msg = '导入配置' + (when ? '（导出于 ' + when + '）' : '') + '？\n\n' +
+      '会合并：字段 / 选表记忆 ' + countKeys(incProfiles) + ' 个、抓取方案 ' + countKeys(incPlans) + ' 个、收藏 ' + countKeys(incFavs) +
+      ' 个、屏蔽接口 ' + countKeys(incBlocked) + ' 个、站点过滤规则 ' + countKeys(incRules) + ' 条' +
+      (hasSwitch ? '，并应用文件里的开关与配色' : '') + '。\n' +
+      '同名接口以导入文件为准；当前已捕获的数据不受影响。';
+    if (!window.confirm(msg)) return;
+
+    var p = state.prefs;
+    p.profiles = mergeMap(p.profiles, incProfiles);
+    p.plans = mergeMap(p.plans, incPlans);
+    p.favorites = mergeMap(p.favorites, incFavs);
+    p.blocked = mergeMap(p.blocked, incBlocked);
+    p.filterRules = mergeMap(p.filterRules, incRules);
+    if (typeof src.dedupe === 'boolean') p.dedupe = src.dedupe;
+    if (src.dedupeMode === 'path' || src.dedupeMode === 'url') p.dedupeMode = src.dedupeMode;
+    if (typeof src.redact === 'boolean') p.redact = src.redact;
+    if (typeof src.cookies === 'boolean') p.cookies = src.cookies;
+    if (typeof src.persist === 'boolean') p.persist = src.persist;
+    if (THEMES.indexOf(src.theme) !== -1) p.theme = src.theme;
+    state.dedupe = !!p.dedupe;
+    state.dedupeMode = p.dedupeMode === 'path' ? 'path' : 'url';
+    savePrefs(true);
+    syncPrefsToUi();
+    try { await sendToTab({ type: 'JC_SET_BLOCKED', blocked: p.blocked }); } catch (e) {}
+    try { await sendToTab({ type: 'JC_SET_DEDUPE', dedupe: !!p.dedupe }); } catch (e) {}
+    try { await sendToTab({ type: 'JC_SET_DEDUPE_MODE', mode: state.dedupeMode }); } catch (e) {}
+    try { await sendToTab({ type: 'JC_SET_PERSIST', persist: !!p.persist }); } catch (e) {}
+    state.configs.clear();
+    renderBlockedList();
+    loadSiteRules();
+    if (state.current) {
+      ensureConfig();
+      computeView();
+      renderDetail();
+    }
+    renderList(true);
+    if (!$('replayPanel').hidden && !state.replayRunning) openReplayPanel();
+    closeSettingsMenu();
+    toast('配置已导入：字段记忆 ' + countKeys(incProfiles) + ' · 抓取方案 ' + countKeys(incPlans) + ' · 收藏 ' + countKeys(incFavs) + ' · 屏蔽 ' + countKeys(incBlocked));
   }
 
   /* ---------------- 事件 ---------------- */
@@ -2619,6 +3853,18 @@
       });
     });
 
+    /* 收藏当前接口（更多菜单，与列表里的 ☆ 等价） */
+    $('favBtn').addEventListener('click', function () {
+      if (!state.currentId) return;
+      var meta = findEntry(state.currentId);
+      if (!meta) {
+        toast('该记录已不存在');
+        return;
+      }
+      toggleFavorite(groupKey(meta));
+      $('favBtn').textContent = isFavorite(groupKey(meta)) ? '取消收藏此接口' : '收藏此接口';
+    });
+
     /* 屏蔽当前接口（更多菜单） */
     $('blockBtn').addEventListener('click', function () {
       if (!state.currentId) return;
@@ -2632,7 +3878,11 @@
 
     /* 键盘快捷键：/ 聚焦搜索，Esc 关闭菜单 */
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') { closeMenus(); return; }
+      if (ev.key === 'Escape') {
+        if (state.drill) { closeDrill(); return; }
+        closeMenus();
+        return;
+      }
       if (ev.key !== '/' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
       var t = ev.target;
       var tag = t && t.tagName ? String(t.tagName).toUpperCase() : '';
@@ -2708,6 +3958,7 @@
       if ($('replayPanel').hidden) openReplayPanel();
       else $('replayPanel').hidden = true;
     });
+    $('flattenBtn').addEventListener('click', toggleFlattenAll);
     $('replayCloseBtn').addEventListener('click', function () {
       if (!state.replayRunning) $('replayPanel').hidden = true;
     });
@@ -2720,12 +3971,107 @@
       var ok = await runReplay();
       if (ok) await exportXlsx();
     });
-    $('replayParam').addEventListener('change', function (ev) {
-      var c = ev.target.value !== '' ? state.replayCandidates[Number(ev.target.value)] : null;
-      if (c) {
-        $('replayStart').value = String(c.value);
-        $('replayStep').value = String(c.step || 1);
+    /* 使用说明 / 新手指引 */
+    $('guideBtn').addEventListener('click', function () {
+      openGuide();
+      closeSettingsMenu();
+    });
+    $('onboardGuideBtn').addEventListener('click', openGuide);
+    $('onboardCloseBtn').addEventListener('click', function () {
+      state.prefs.onboarded = true;
+      savePrefs(true);
+      updateOnboardBar();
+      toast('已关闭新手指引，可随时在 设置 → 使用说明 里查看');
+    });
+    $('onboardBtn').addEventListener('click', function () {
+      state.prefs.onboarded = false;
+      savePrefs(true);
+      updateOnboardBar();
+      closeSettingsMenu();
+      toast('已重新显示新手指引');
+    });
+
+    /* 改参数重发：再添加一行要修改的参数 */
+    $('replayAddParamBtn').addEventListener('click', addExtraParamRow);
+
+    /* 收起 / 展开「翻页与每页数量」 */
+    $('replayRangeToggle').addEventListener('click', function () {
+      var body = $('replayRangeBody');
+      var next = body.hidden;
+      body.hidden = !next;
+      $('replayRangeSec').classList.toggle('collapsed', !next);
+      $('replayRangeToggle').setAttribute('aria-expanded', next ? 'true' : 'false');
+    });
+
+    /* 改哪个参数：切换参数时回填原值 / 新值 / 起始值 / 步长，并刷新预览 */
+    $('replayParam').addEventListener('change', function () {
+      fillReplayParamUi(true);
+      updateReplayPreview();
+    });
+
+    /* 新值输入：单行数字且选中的是页码参数时，同步「起始值」；若是每页数量参数，同步「每页数量」 */
+    $('replayValues').addEventListener('input', function () {
+      var ta = $('replayValues');
+      var lines = parseReplayValues(ta.value);
+      if (lines.length <= 1) {
+        var single = lines.length ? lines[0] : '';
+        var p = selectedReplayParam();
+        if (isPagingParam(p) && /^-?\d+$/.test(single)) $('replayStart').value = single;
+        if (sameParam(p, state.replaySize) && /^\d+$/.test(single) && $('replaySize')) $('replaySize').value = single;
       }
+      autoSizeReplayValues();
+      updateReplayValuesInfo();
+    });
+
+    /* 起始值：与「新值」保持一致（单行时） */
+    $('replayStart').addEventListener('input', function () {
+      var v = $('replayStart').value;
+      var ta = $('replayValues');
+      if (ta && v !== '' && ta.value.indexOf('\n') === -1) ta.value = v;
+      autoSizeReplayValues();
+      updateReplayValuesInfo();
+    });
+
+    /* 每页数量：若当前选中的就是该参数，同步回「新值」 */
+    $('replaySize').addEventListener('input', function () {
+      var p = selectedReplayParam();
+      if (!sameParam(p, state.replaySize)) return;
+      var v = $('replaySize').value;
+      var ta = $('replayValues');
+      if (ta && v !== '' && ta.value.indexOf('\n') === -1) ta.value = v;
+      autoSizeReplayValues();
+      updateReplayValuesInfo();
+    });
+
+    /* 点击「原值」恢复原值 */
+    $('replayOrigValue').addEventListener('click', function () {
+      var p = selectedReplayParam();
+      if (!p) return;
+      $('replayValues').value = p.value;
+      if (isPagingParam(p) && /^-?\d+$/.test(p.value)) $('replayStart').value = p.value;
+      if (sameParam(p, state.replaySize)) $('replaySize').value = p.value;
+      autoSizeReplayValues();
+      updateReplayValuesInfo();
+      updateReplayPreview();
+    });
+
+    /* 新值框里 Ctrl / ⌘ + Enter 直接发送 */
+    $('replayValues').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        runReplay();
+      }
+    });
+
+    /* 改参数重发：任一输入变化都实时刷新「原请求 → 改后请求」预览与按钮文案 */
+    ['input', 'change'].forEach(function (evt) {
+      $('replayPanel').addEventListener(evt, function (ev) {
+        var id = ev.target && ev.target.id ? ev.target.id : '';
+        if (id.indexOf('replay') !== 0) return;
+        if (id === 'replayParam' || id === 'replayOrigValue' || id === 'replayValuesInfo') return;
+        if (id === 'replayCloseBtn' || id === 'replayCancelBtn' || id === 'replayRunBtn' || id === 'replayPlanBtn' || id === 'replaySizeRow') return;
+        updateReplayPreview();
+      });
     });
 
     /* 设置：脱敏 / Cookie / 持久化 / 过滤规则 / HAR */
@@ -2772,6 +4118,31 @@
     });
 
     $('exportHarBtn').addEventListener('click', exportHar);
+    $('exportConfigBtn').addEventListener('click', exportConfig);
+    $('importConfigBtn').addEventListener('click', function () {
+      $('configFileInput').click();
+    });
+    $('configFileInput').addEventListener('change', function (ev) {
+      var file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (file) importConfigFile(file);
+    });
+    $('drillCloseBtn').addEventListener('click', closeDrill);
+    $('drillBackBtn').addEventListener('click', function () {
+      if (state.drill && state.drill.stack.length > 1) {
+        state.drill.stack.pop();
+        renderDrill();
+      }
+    });
+    $('drillCopyTableBtn').addEventListener('click', drillCopyTable);
+    $('drillCopyBtn').addEventListener('click', function () {
+      if (!state.drill) return;
+      var top = state.drill.stack[state.drill.stack.length - 1];
+      copyText(JSON.stringify(top.value, null, 2), '已复制当前层 JSON');
+    });
+    $('drillOverlay').addEventListener('click', function (ev) {
+      if (ev.target === $('drillOverlay')) closeDrill();
+    });
     $('importHarBtn').addEventListener('click', function () {
       $('harFileInput').click();
     });
@@ -2785,6 +4156,24 @@
        单击延迟执行，避免双击重命名时先触发两次排序重绘 */
     var thClickTimer = null;
     $('previewTable').addEventListener('click', function (ev) {
+      var cell = ev.target.closest('td.json-cell');
+      if (cell) {
+        var pv = state.preview;
+        if (!pv) return;
+        var rIdx = Number(cell.dataset.r);
+        var cIdx = Number(cell.dataset.c);
+        var rawVal = pv.rows[rIdx] ? pv.rows[rIdx][cIdx] : undefined;
+        var parsed = FLAT.parseNestedJson(rawVal);
+        if (!parsed) {
+          toast('该单元格不是合法 JSON，无法下钻');
+          return;
+        }
+        var key = pv.keys[cIdx] || '';
+        var colName = pv.columns[cIdx] || key;
+        var label = (key && colName !== key ? colName + '（' + key + '）' : (key || colName)) + ' · 第 ' + (rIdx + 1) + ' 行';
+        openDrill(parsed, { label: label });
+        return;
+      }
       var th = ev.target.closest('th');
       if (!th || !th.dataset.key) return;
       if (state.suppressThClick) return;
@@ -3016,6 +4405,8 @@
         computeView();
         renderDetail();
       }
+      /* 面板开着时同步恢复默认值（参数、次数、间隔、方案按钮） */
+      if (!$('replayPanel').hidden && !state.replayRunning) openReplayPanel();
       closeSettings();
       toast('已清除字段、数据表与抓取方案记忆');
     });
@@ -3035,6 +4426,8 @@
       cfg.renames = {};
       cfg.order = null;
       cfg.widths = {};
+      state.flatten = false;
+      state.flattenInfo = null;
       computeView();
       renderDetail();
       persistConfig();
@@ -3100,6 +4493,7 @@
   }
 
   function renderAll() {
+    updateOnboardBar();
     renderTop();
     renderList(false);
     renderBatch();

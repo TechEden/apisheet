@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ApiSheet",
-  "version": "1.9.0",
+  "version": "1.15.0",
   "description": "自动捕获网页接口 JSON / HTML 表格，勾选字段导出美化 Excel / CSV，复制 Python / cURL / fetch 代码，支持翻页合并、HAR 与刷新不丢。",
   "minimum_chrome_version": "114",
   "icons": {
@@ -25,7 +25,8 @@
     "clipboardWrite",
     "storage",
     "sidePanel",
-    "cookies"
+    "cookies",
+    "scripting"
   ],
   "host_permissions": [
     "<all_urls>"

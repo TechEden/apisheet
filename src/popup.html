@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="blue">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -22,13 +22,13 @@
       <button id="clearBtn" class="btn ghost sm" type="button" title="清空当前标签页的全部捕获记录">清空</button>
       <button id="locateBtn" class="btn ghost sm" type="button" title="开启后点击页面元素，自动匹配包含该文本的接口与数据行">定位</button>
       <span class="top-sep" aria-hidden="true"></span>
-      <button id="floatBtn" class="btn ghost sm icon-btn" type="button" title="在页面右侧打开浮窗（可切换靠右 / 浮动）" aria-label="页面浮窗">
+      <button id="floatBtn" class="btn ghost sm icon-btn" type="button" data-tip="在页面右侧打开浮窗（可切换靠右 / 浮动）" aria-label="页面浮窗">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
       </button>
-      <button id="fullBtn" class="btn ghost sm icon-btn" type="button" title="在独立页面打开（大屏操作）" aria-label="在独立页面打开">
+      <button id="fullBtn" class="btn ghost sm icon-btn" type="button" data-tip="在独立页面打开（大屏操作）" aria-label="在独立页面打开">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></svg>
       </button>
-      <button id="settingsBtn" class="btn ghost sm icon-btn" type="button" title="外观、捕获与数据设置" aria-label="设置" aria-expanded="false">
+      <button id="settingsBtn" class="btn ghost sm icon-btn" type="button" data-tip="设置：外观、捕获、过滤规则与配置备份" aria-label="设置" aria-expanded="false">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.09A1.7 1.7 0 0 0 9 19.36a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.63 15a1.7 1.7 0 0 0-1.54-1.03H3v-4h.09A1.7 1.7 0 0 0 4.64 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.63a1.7 1.7 0 0 0 1-1.54V3h4v.09A1.7 1.7 0 0 0 15 4.64a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.37 9a1.7 1.7 0 0 0 1.54 1H21v4h-.09A1.7 1.7 0 0 0 19.4 15z"/></svg>
       </button>
     </div>
@@ -38,8 +38,8 @@
     <div class="settings-section">
       <div class="settings-title">外观配色</div>
       <div class="theme-picker" id="themePicker" role="radiogroup" aria-label="配色主题">
-        <button type="button" class="theme-swatch" data-theme-value="green" role="radio" aria-checked="true" title="森林绿"><span class="swatch-dot dot-green"></span><span>森林绿</span></button>
-        <button type="button" class="theme-swatch" data-theme-value="blue" role="radio" aria-checked="false" title="移动蓝"><span class="swatch-dot dot-blue"></span><span>移动蓝</span></button>
+        <button type="button" class="theme-swatch" data-theme-value="blue" role="radio" aria-checked="true" title="移动蓝"><span class="swatch-dot dot-blue"></span><span>移动蓝</span></button>
+        <button type="button" class="theme-swatch" data-theme-value="green" role="radio" aria-checked="false" title="森林绿"><span class="swatch-dot dot-green"></span><span>森林绿</span></button>
         <button type="button" class="theme-swatch" data-theme-value="violet" role="radio" aria-checked="false" title="极光紫"><span class="swatch-dot dot-violet"></span><span>极光紫</span></button>
         <button type="button" class="theme-swatch" data-theme-value="amber" role="radio" aria-checked="false" title="琥珀橙"><span class="swatch-dot dot-amber"></span><span>琥珀橙</span></button>
       </div>
@@ -92,6 +92,22 @@
     <div class="settings-sep"></div>
 
     <div class="settings-section">
+      <div class="settings-title">配置备份 <span class="settings-title-hint">换电脑 / 重装后恢复</span></div>
+      <button id="exportConfigBtn" class="settings-action" type="button">导出配置（.json）</button>
+      <button id="importConfigBtn" class="settings-action" type="button">导入配置…</button>
+      <input id="configFileInput" type="file" accept=".json,application/json" hidden>
+      <p class="settings-note">导出内容：记住的数据表 / 字段 / 列设置 / 抓取方案、收藏、屏蔽接口、过滤规则与去重 / 脱敏 / Cookie / 配色等开关；<b>不包含</b>捕获到的接口数据。</p>
+    </div>
+    <div class="settings-sep"></div>
+
+    <div class="settings-section">
+      <div class="settings-title">使用说明 <span class="settings-title-hint">新手引导与完整说明</span></div>
+      <button id="guideBtn" class="settings-action" type="button">打开使用说明（新标签页）</button>
+      <button id="onboardBtn" class="settings-action" type="button">重新显示新手指引</button>
+    </div>
+    <div class="settings-sep"></div>
+
+    <div class="settings-section">
       <div class="settings-title">数据与重置</div>
       <button id="exportHarBtn" class="settings-action" type="button">导出全部捕获为 HAR（.har）</button>
       <button id="importHarBtn" class="settings-action" type="button">导入 HAR 文件…</button>
@@ -99,11 +115,21 @@
       <button id="resetPrefsBtn" class="settings-action" type="button">清除记住的字段 / 数据表 / 抓取方案</button>
       <button id="resetFavoritesBtn" class="settings-action" type="button">清除全部接口收藏</button>
     </div>
-    <p class="settings-note">相同接口路径的字段、数据表、列顺序 / 别名 / 列宽、排序、行筛选与翻页方案（分页参数、起始值、步长、页数、每页数量、间隔）会自动记忆；下次打开「翻页抓取」可直接按方案抓取并导出。</p>
+    <p class="settings-note">相同接口路径的字段、数据表、列顺序 / 别名 / 列宽、排序、行筛选与重发方案（页码参数、起始值、步长、次数、每页数量、间隔）会自动记忆；下次点「改参数重发」会自动回填，也可直接「按方案重发并导出」。</p>
   </div>
 
   <main class="layout">
     <aside class="list-pane">
+      <div id="onboardBar" class="onboard-bar" hidden>
+        <div class="onboard-text">
+          <b>第一次使用？3 步就能导出表格</b>
+          <span>点页面查询 → 选接口 → 勾字段 → 导出 Excel</span>
+        </div>
+        <div class="onboard-actions">
+          <button id="onboardGuideBtn" class="btn ghost xs" type="button" title="打开使用说明（新标签页）">看说明</button>
+          <button id="onboardCloseBtn" class="btn ghost xs" type="button" title="关闭提示，之后可在 设置 → 使用说明 里再看">知道了</button>
+        </div>
+      </div>
       <div class="search-wrap">
         <div class="search-box">
           <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
@@ -129,7 +155,7 @@
             <span id="dUrl" class="entry-url"></span>
           </div>
           <div class="head-actions">
-            <button id="replayBtn" class="btn accent xs" type="button" title="重放当前请求、修改每页数量，或自动翻页抓取全部页面并合并成一张表（JSON 与 HTML 表格响应均支持）">翻页抓取</button>
+            <button id="replayBtn" class="btn accent xs" type="button" title="修改每页数量、页码等参数后重新发送请求；也可连续发送多次并自动合并成一张表（JSON 与 HTML 表格响应均支持）">改参数重发</button>
             <div class="menu" id="codeMenu">
               <button class="btn ghost xs menu-trigger" type="button" data-menu="codeMenu" aria-haspopup="true" aria-expanded="false" title="复制可直接运行的请求代码">复制代码 <span class="caret">▾</span></button>
               <div class="menu-pop" role="menu" hidden>
@@ -143,44 +169,82 @@
               <div class="menu-pop" role="menu" hidden>
                 <button id="copyRawBtn" class="menu-item" type="button" role="menuitem">复制完整响应</button>
                 <button id="copyUrlBtn" class="menu-item" type="button" role="menuitem">复制接口地址</button>
+                <button id="favBtn" class="menu-item" type="button" role="menuitem">收藏此接口</button>
                 <button id="blockBtn" class="menu-item danger" type="button" role="menuitem">屏蔽此接口</button>
               </div>
             </div>
+            <button id="flattenBtn" class="btn ghost xs" type="button" aria-pressed="false" hidden data-tip="全部展开：把表里值为 JSON 的单元格（对象 / 对象数组）摊平成 父键.子键 列，对象数组每项展成一行（类似 pandas json_normalize）；导出 / 复制都会用展开后的表">全部展开</button>
           </div>
         </div>
         <div class="entry-sub" id="dSub"></div>
 
         <div id="replayPanel" class="replay-panel" hidden>
-          <div class="replay-row">
-            <label class="lbl" for="replayParam">翻页参数</label>
-            <select id="replayParam" class="replay-select" title="自动识别 URL query、JSON 体或表单体里的分页参数"></select>
-            <label class="lbl" for="replayStart">起始</label>
-            <input id="replayStart" class="replay-num" type="number" step="1" title="第一页的参数值">
-            <label class="lbl" for="replayStep">步长</label>
-            <input id="replayStep" class="replay-num" type="number" step="1" value="1" title="每页递增的值">
-            <label class="lbl" for="replayMax">最多页数</label>
-            <input id="replayMax" class="replay-num" type="number" min="1" max="100" value="10" title="最多请求多少页（1 表示只重放一次）">
+          <div class="replay-head">
+            <span class="replay-title">修改请求参数后重新发送</span>
+            <button id="replayCloseBtn" class="btn ghost xs" type="button" title="收起面板（不做任何发送）">收起</button>
           </div>
-          <div class="replay-row" id="replaySizeRow" hidden>
-            <label class="lbl" for="replaySize">每页数量</label>
-            <input id="replaySize" class="replay-num" type="number" min="1" step="1" title="修改后重新发包，向服务器请求更多 / 更少的数据；页数填 1 表示只重放一次">
-            <span id="replaySizeKey" class="muted"></span>
+          <div class="replay-preview">
+            <div class="replay-line">
+              <span class="replay-tag">原请求</span>
+              <span id="replayFrom" class="replay-req"></span>
+            </div>
+            <div class="replay-line">
+              <span class="replay-tag new">改后</span>
+              <span id="replayTo" class="replay-req new"></span>
+            </div>
+            <div id="replayDiff" class="replay-diff" aria-live="polite"></div>
           </div>
-          <div class="replay-row">
-            <label class="lbl" for="replayDelay">每页间隔</label>
-            <input id="replayDelay" class="replay-num" type="number" min="0" max="5000" step="50" value="300" title="每页请求之间的等待时间（毫秒），避免请求过快被接口限流">
-            <span class="muted">毫秒</span>
-            <label class="empty-col-check" title="默认遇到与前面重复的页面会停止；勾选后即使提示重复也按页数继续抓取">
-              <input type="checkbox" id="replayForce"> <span>重复页也继续</span>
-            </label>
-            <span class="flex-spacer"></span>
-            <button id="replayPlanBtn" class="btn ghost xs" type="button" hidden title="按上次保存的方案（翻页参数 / 起始 / 步长 / 页数 / 每页数量 / 间隔 / 行筛选 / 选表 / 导出列）重新抓取并直接导出 Excel">按方案抓取并导出</button>
+
+          <div class="replay-sec" id="replayParamSec">
+            <div class="replay-sec-title"><span>改哪个参数</span><span id="replayParamCount" class="replay-sec-hint"></span></div>
+            <div class="replay-field">
+              <label class="lbl" for="replayParam">参数</label>
+              <select id="replayParam" class="replay-select" title="列出该请求的全部参数（URL / 表单体 / JSON 体），页码与每页数量会自动识别并置顶"></select>
+            </div>
+            <div class="replay-field">
+              <span class="lbl">原值</span>
+              <code id="replayOrigValue" class="replay-orig" title="点击恢复为原值"></code>
+            </div>
+            <div class="replay-field top">
+              <label class="lbl" for="replayValues">新值</label>
+              <div class="replay-values-wrap">
+                <textarea id="replayValues" class="replay-values" rows="1" spellcheck="false" autocomplete="off" placeholder="输入新值；每行一个值 = 批量逐个查询并合并" aria-label="新的参数值（每行一个）" title="填 1 个值：只改这个值重新发送；每行 1 个值：依次用每个值请求并合并成一张表（Ctrl / ⌘ + Enter 直接发送）"></textarea>
+                <div id="replayValuesInfo" class="replay-values-info" aria-live="polite"></div>
+              </div>
+            </div>
+            <div id="replayExtraRows" class="replay-extra"></div>
+            <div class="replay-add-row">
+              <button id="replayAddParamBtn" class="btn ghost xs replay-add-btn" type="button" title="一次改多个参数（例如每页数量没被自动识别时，在这里再加一个参数手动改）">＋ 再改一个参数</button>
+            </div>
           </div>
-          <div class="replay-row">
+
+          <div class="replay-sec" id="replayRangeSec">
+            <div class="replay-sec-title">
+              <button id="replayRangeToggle" class="replay-sec-toggle" type="button" aria-expanded="true" title="展开 / 收起翻页与每页数量设置"><span class="caret">▾</span><span>翻页与每页数量</span></button>
+              <span id="replayRangeHint" class="replay-sec-hint">仅对页码 / 偏移参数生效</span>
+            </div>
+            <div id="replayRangeBody" class="replay-sec-body">
+            <div class="replay-row">
+              <span class="rfield"><label class="lbl" for="replayStart">起始值</label><input id="replayStart" class="replay-num" type="number" step="1" title="页码参数的起始值；与上面「新值」保持一致"></span>
+              <span class="rfield"><label class="lbl" for="replayStep">每次 +</label><input id="replayStep" class="replay-num" type="number" step="1" value="1" title="连续发送时，每次该参数增加多少"></span>
+              <span class="rfield"><label class="lbl" for="replayMax">发送次数</label><input id="replayMax" class="replay-num" type="number" min="1" max="100" value="1" title="1 = 只改参数后重新发送一次；大于 1 = 连续发送多次（页码逐次递增），结果合并成一张表"></span>
+              <span class="rfield" id="replaySizeRow" hidden><label class="lbl" for="replaySize">每页数量</label><input id="replaySize" class="replay-num" type="number" min="1" step="1" title="改大 = 一次拿回更多行（如 10 → 100）；只改这一项时「发送次数」保持 1 即可"><span id="replaySizeKey" class="muted"></span></span>
+            </div>
+            <div class="replay-row">
+              <span class="rfield"><label class="lbl" for="replayDelay">每次间隔</label><input id="replayDelay" class="replay-num" type="number" min="0" max="5000" step="50" value="300" title="连续发送时两次请求之间的等待时间（毫秒），避免请求过快被接口限流"><span class="muted">毫秒</span></span>
+              <label class="empty-col-check" title="默认遇到与前面重复的页面会停止；勾选后即使提示重复也按次数继续发送">
+                <input type="checkbox" id="replayForce"> <span>重复页也继续</span>
+              </label>
+              <span class="flex-spacer"></span>
+              <button id="replayPlanBtn" class="btn ghost xs" type="button" hidden title="按上次保存的方案（参数 / 起始 / 步长 / 次数 / 每页数量 / 间隔 / 行筛选 / 选表 / 导出列）重发并直接导出 Excel">按方案重发并导出</button>
+            </div>
+            </div>
+          </div>
+
+          <div class="replay-row replay-actions">
             <span id="replayHint" class="muted grow"></span>
-            <button id="replayRunBtn" class="btn primary xs" type="button">开始抓取</button>
-            <button id="replayCancelBtn" class="btn ghost xs" type="button" disabled>取消</button>
-            <button id="replayCloseBtn" class="btn ghost xs" type="button">收起</button>
+            <button id="replayRunBtn" class="btn primary xs" type="button">重新发送</button>
+            <button id="replayCancelBtn" class="btn ghost xs" type="button" disabled title="中止正在进行的连续发送">取消</button>
           </div>
           <div id="replayStatus" class="replay-status muted" role="status" aria-live="polite"></div>
         </div>
@@ -225,6 +289,26 @@
     <span id="batchInfo" class="muted">勾选左侧方框，可把多个请求导出成一个 Excel 的多个 Sheet</span>
     <button id="batchExportBtn" class="btn primary" type="button" disabled>导出所选为 Excel（多 Sheet）</button>
   </footer>
+
+  <div id="drillOverlay" class="drill-overlay" hidden>
+    <div id="drillModal" class="drill-modal" role="dialog" aria-modal="true" aria-labelledby="drillTitle">
+      <div class="drill-head">
+        <div class="drill-head-text">
+          <div id="drillTitle" class="drill-title">下钻查看</div>
+          <div id="drillCrumb" class="drill-crumb"></div>
+        </div>
+        <div class="drill-actions">
+          <button id="drillBackBtn" class="btn ghost xs" type="button" disabled title="返回上一层 JSON">返回上一级</button>
+          <button id="drillCopyTableBtn" class="btn ghost xs" type="button" title="复制当前这一层为表格（TSV），可直接粘贴到 Excel / WPS 自动分列">复制表格</button>
+          <button id="drillCopyBtn" class="btn ghost xs" type="button" title="复制当前这一层的 JSON">复制 JSON</button>
+          <button id="drillCloseBtn" class="btn ghost xs" type="button">关闭</button>
+        </div>
+      </div>
+      <div id="drillBody" class="drill-body"></div>
+    </div>
+  </div>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

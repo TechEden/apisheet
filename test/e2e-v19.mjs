@@ -323,7 +323,7 @@ try {
     planHidden: document.getElementById('replayPlanBtn').hidden
   }));
   check('清除记忆后抓取方案与字段配置一并清空，面板恢复默认值',
-    cleared.profiles === 0 && cleared.plans === 0 && afterReset.planHidden && afterReset.max === '10' && afterReset.delay === '300',
+    cleared.profiles === 0 && cleared.plans === 0 && afterReset.planHidden && afterReset.max === '1' && afterReset.delay === '300',
     JSON.stringify({ cleared, afterReset }));
 
   console.log('\n结果：' + results.filter((r) => r.ok).length + ' / ' + results.length + ' 通过');

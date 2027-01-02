@@ -30,6 +30,27 @@
     return prefix ? prefix + '.' + key : key;
   }
 
+  /*
+   * 识别「单元格值本身是嵌套 JSON」：对象 / 数组，或包着 JSON 对象的字符串。
+   * 用于预览表里的「下钻查看」：返回解析后的对象 / 数组，不是则返回 null。
+   */
+  function parseNestedJson(v) {
+    if (v === null || v === undefined) return null;
+    if (typeof v === 'object') return v;
+    if (typeof v !== 'string') return null;
+    var s = v.trim();
+    if (s.length < 2 || s.length > 2000000) return null;
+    var first = s.charAt(0);
+    var last = s.charAt(s.length - 1);
+    if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return null;
+    try {
+      var parsed = parseJsonLossless(s);
+      return parsed !== null && typeof parsed === 'object' ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function getByPath(root, path) {
     if (path === '$' || path === '' || path == null) return root;
     var cur = root;
@@ -126,6 +147,148 @@
       matrix[r] = line;
     }
     return { columns: columns, rows: matrix };
+  }
+
+  /*
+   * 「全部展开」：把整张表的每一行递归摊开（类似 pandas json_normalize + explode）
+   *  - 嵌套对象 → 父键.子键 列（同一行，列变多）
+   *  - 对象数组 → 每项展开成一行，其余列复制（行变多）；数组内对象字段同样加前缀，如 sections.sectionName
+   *  - 标量数组（如 ["a","b"]）→ 保留 JSON 文本，不拆行
+   *  - 值是 JSON 字符串（以 { 或 [ 开头结尾且可解析）→ 先解析，再按上面规则展开
+   *  - 空数组 / 空对象 → '' / '[]' / '{}' 占位，保证列存在
+   * 返回 { columns, rows, truncated, sourceRows }；超过 maxRows 行时截断并标记 truncated
+   */
+  var MAX_FLATTEN_ROWS = 5000;
+
+  function combineVariants(a, b) {
+    var out = [];
+    for (var i = 0; i < a.length; i++) {
+      for (var j = 0; j < b.length; j++) {
+        var rec = {};
+        var x = a[i];
+        var y = b[j];
+        var k;
+        for (k in x) rec[k] = x[k];
+        for (k in y) rec[k] = y[k];
+        out.push(rec);
+      }
+    }
+    return out;
+  }
+
+  /* 把一个值展开成若干条「记录片段」：对象/对象数组会产出多条，标量/标量数组只产出一条 */
+  function deepFlattenVariants(value, prefix, depth) {
+    var key = prefix || 'value';
+    if (value === null || value === undefined) {
+      var oNull = {}; oNull[key] = ''; return [oNull];
+    }
+    if (typeof value === 'string') {
+      var nested = depth < 8 ? parseNestedJson(value) : null;
+      if (nested) return deepFlattenVariants(nested, prefix, depth + 1);
+      var oStr = {}; oStr[key] = value; return [oStr];
+    }
+    if (Array.isArray(value)) {
+      if (!value.length) {
+        var oEmpty = {}; oEmpty[key] = '[]'; return [oEmpty];
+      }
+      var allObj = true;
+      for (var a = 0; a < value.length; a++) {
+        if (!isObj(value[a])) { allObj = false; break; }
+      }
+      if (!allObj) {
+        var oArr = {}; oArr[key] = safeStringify(value); return [oArr];
+      }
+      var rowsOut = [];
+      for (var i = 0; i < value.length; i++) {
+        var item = value[i];
+        var ikeys = Object.keys(item);
+        if (!ikeys.length) {
+          var oEmptyObj = {}; oEmptyObj[key] = '{}'; rowsOut.push(oEmptyObj);
+          continue;
+        }
+        var itemVars = [{}];
+        for (var ki = 0; ki < ikeys.length; ki++) {
+          var ik = ikeys[ki];
+          var sub = deepFlattenVariants(item[ik], joinPath(prefix, ik), depth + 1);
+          itemVars = combineVariants(itemVars, sub);
+        }
+        for (var r = 0; r < itemVars.length; r++) rowsOut.push(itemVars[r]);
+      }
+      return rowsOut;
+    }
+    if (isObj(value)) {
+      var keys = Object.keys(value);
+      if (!keys.length) {
+        var oEmptyO = {}; oEmptyO[key] = '{}'; return [oEmptyO];
+      }
+      var vars = [{}];
+      for (var k = 0; k < keys.length; k++) {
+        var kk = keys[k];
+        var subV = deepFlattenVariants(value[kk], joinPath(prefix, kk), depth + 1);
+        vars = combineVariants(vars, subV);
+        if (vars.length > MAX_FLATTEN_ROWS * 4) { vars = vars.slice(0, MAX_FLATTEN_ROWS * 4); break; }
+      }
+      return vars;
+    }
+    var oScalar = {}; oScalar[key] = value; return [oScalar];
+  }
+
+  function flattenAllRows(rows, opts) {
+    opts = opts || {};
+    var maxRows = opts.maxRows > 0 ? opts.maxRows : MAX_FLATTEN_ROWS;
+    var columns = [];
+    var colSet = Object.create(null);
+    var out = [];
+    var truncated = false;
+    var sourceRows = rows ? rows.length : 0;
+    for (var r = 0; r < (rows ? rows.length : 0); r++) {
+      if (out.length >= maxRows) { truncated = true; break; }
+      var row = rows[r];
+      var variants;
+      if (isObj(row)) {
+        var keys = Object.keys(row);
+        if (!keys.length) {
+          variants = [{}];
+        } else {
+          variants = [{}];
+          for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            var sub = deepFlattenVariants(row[k], k, 1);
+            variants = combineVariants(variants, sub);
+            if (variants.length > maxRows) {
+              variants = variants.slice(0, maxRows);
+              truncated = true;
+            }
+          }
+        }
+      } else if (Array.isArray(row)) {
+        variants = [{ value: safeStringify(row) }];
+      } else {
+        var os = {};
+        os.value = row === null || row === undefined ? '' : row;
+        variants = [os];
+      }
+      for (var v = 0; v < variants.length; v++) {
+        if (out.length >= maxRows) { truncated = true; break; }
+        var rec = variants[v];
+        for (var c in rec) {
+          if (colSet[c] === undefined) { colSet[c] = true; columns.push(c); }
+        }
+        out.push(rec);
+      }
+    }
+    var width = columns.length;
+    var matrix = new Array(out.length);
+    for (var m = 0; m < out.length; m++) {
+      var src = out[m];
+      var line = new Array(width);
+      for (var ci = 0; ci < width; ci++) {
+        var val = src[columns[ci]];
+        line[ci] = val === undefined || val === null ? '' : val;
+      }
+      matrix[m] = line;
+    }
+    return { columns: columns, rows: matrix, truncated: truncated, sourceRows: sourceRows };
   }
 
   /* 只看采样行，估算列数（用于给候选表打分，避免大数组全量扫描） */
@@ -647,6 +810,9 @@
     flattenRows: flattenRows,
     detectTables: detectTables,
     parseJsonLossless: parseJsonLossless,
+    parseNestedJson: parseNestedJson,
+    flattenAllRows: flattenAllRows,
+    MAX_FLATTEN_ROWS: MAX_FLATTEN_ROWS,
     extractHtmlTables: extractHtmlTables,
     extractEmbeddedJson: extractEmbeddedJson,
     analyzeText: analyzeText,

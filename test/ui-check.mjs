@@ -111,8 +111,16 @@ try {
   const settingsVisible = await popup.locator('#settingsMenu').isVisible();
   const dedupeModeVisible = await popup.locator('#dedupeMode').isVisible();
   check('设置菜单可打开且去重范围可选', settingsVisible && dedupeModeVisible);
-  // 4.1 主题配色：4 个配色可切换并生效
+  // 4.1 主题配色：默认移动蓝，4 个配色可切换并生效
   const swatchCount = await popup.locator('#themePicker .theme-swatch').count();
+  const defaultTheme = await popup.evaluate(() => ({
+    attr: document.documentElement.getAttribute('data-theme'),
+    accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+    active: (document.querySelector('#themePicker .theme-swatch.active') || { getAttribute: () => '' }).getAttribute('data-theme-value')
+  }));
+  check('默认配色为移动蓝（data-theme=blue，主色 #0b7fd1）',
+    defaultTheme.attr === 'blue' && defaultTheme.accent === '#0b7fd1' && defaultTheme.active === 'blue',
+    JSON.stringify(defaultTheme));
   await popup.locator('#themePicker .theme-swatch[data-theme-value="blue"]').click();
   await popup.waitForTimeout(120);
   const blueAccent = await popup.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());

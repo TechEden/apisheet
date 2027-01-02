@@ -11,8 +11,40 @@ function enableSidePanel() {
     }
   } catch (e) {}
 }
-chrome.runtime.onInstalled.addListener(enableSidePanel);
-chrome.runtime.onStartup.addListener(enableSidePanel);
+/*
+ * 扩展安装 / 更新 / 重载后，已经打开的标签页不会自动注入新的内容脚本，
+ * 这里主动给所有 http(s) 标签页补注入一次（主世界钩子 + 隔离世界脚本），
+ * 这样用户更新扩展后不用刷新页面，直接点页面里的查询也能捕获。
+ */
+function injectIntoTab(tab) {
+  if (!tab || tab.id == null || !/^https?:/i.test(tab.url || '')) return Promise.resolve();
+  if (!chrome.scripting || !chrome.scripting.executeScript) return Promise.resolve();
+  var target = { tabId: tab.id, allFrames: true };
+  return chrome.scripting.executeScript({ target: target, files: ['src/main-world.js'], world: 'MAIN' })
+    .catch(function () {})
+    .then(function () {
+      return chrome.scripting.executeScript({ target: target, files: ['src/flatten.js', 'src/content.js'] });
+    })
+    .catch(function () {});
+}
+
+function injectIntoExistingTabs() {
+  try {
+    if (!chrome.scripting || !chrome.scripting.executeScript) return;
+    chrome.tabs.query({}, function (tabs) {
+      (tabs || []).forEach(function (tab) { injectIntoTab(tab); });
+    });
+  } catch (e) {}
+}
+
+chrome.runtime.onInstalled.addListener(function () {
+  enableSidePanel();
+  injectIntoExistingTabs();
+});
+chrome.runtime.onStartup.addListener(function () {
+  enableSidePanel();
+  injectIntoExistingTabs();
+});
 enableSidePanel();
 
 /* ---------------- IndexedDB ---------------- */

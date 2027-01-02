@@ -95,6 +95,55 @@ export function startServer(port = 0) {
         return;
       }
 
+      /* 下钻测试页：data.data 为表格，字段 ext / detail 里嵌着对象、数组或 JSON 字符串 */
+      if (p === '/test-drill.html') {
+        const html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>ApiSheet · 下钻测试页</title></head>' +
+          '<body><h1>下钻测试页</h1><p>页面加载后请求 /api/nested.json。</p>' +
+          '<script>fetch("/api/nested.json").then(function(r){return r.json();}).then(function(d){window.__nested = d;});</script></body></html>';
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
+      if (p === '/api/nested.json') {
+        const body = {
+          code: 0,
+          data: {
+            data: [
+              {
+                id: 'C001',
+                name: '客户甲',
+                ext: { level: 'A', tags: ['重点', '续约'] },
+                detail: '{"owner":{"name":"张三","phone":"13800000000"},"items":[{"sku":"S1","qty":2},{"sku":"S2","qty":1}]}',
+                memo: '普通文本'
+              },
+              {
+                id: 'C002',
+                name: '客户乙',
+                ext: { level: 'B', tags: ['新签'] },
+                detail: '{"owner":{"name":"李四","phone":"13900000000"},"items":[{"sku":"S3","qty":5}]}',
+                memo: '普通文本 2'
+              }
+            ]
+          }
+        };
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(body));
+        return;
+      }
+
+      /* 下钻「全部展开」用：payload 是带多层嵌套对象 / 数组的 JSON 字符串 */
+      if (p === '/api/nested-flat.json') {
+        const payload = JSON.stringify({
+          user: { name: '甲', addr: { city: '北京', geo: { lat: 39.9, lng: 116.4 } } },
+          tags: ['a', 'b'],
+          orders: [{ no: 'A1', item: { sku: 'x' } }]
+        });
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 0, data: { rows: [{ id: 1, payload }] } }));
+        return;
+      }
+
       if (p === '/api/paged.json') {
         const page = Math.max(1, Number(u.searchParams.get('page') || 1));
         const size = Math.max(1, Number(u.searchParams.get('size') || 5));
@@ -138,6 +187,46 @@ export function startServer(port = 0) {
         }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ code: 0, data: { list, total, page, size } }));
+        return;
+      }
+
+      /* 类似内网 CRM 的表单查询：按 searchInfo_CUST_SERVICE_ID 返回该业务下的数据
+         参数名带前缀（custInfoNavBar_current / custInfoNavBar_pagesize），验证分页 / 每页数量识别 */
+      if (p === '/api/search-form' && req.method === 'POST') {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const sp = new URLSearchParams(raw);
+        const svc = sp.get('searchInfo_CUST_SERVICE_ID') || '';
+        const page = Math.max(1, Number(sp.get('custInfoNavBar_current') || 1));
+        const size = Math.max(1, Number(sp.get('custInfoNavBar_pagesize') || 2));
+        const known = { 'SVC-1001': 3, 'SVC-2002': 2, 'SVC-3003': 2 };
+        const total = known[svc] || 0;
+        const start = (page - 1) * size;
+        const list = [];
+        for (let i = start; i < Math.min(total, start + size); i++) {
+          list.push({ 序号: i + 1, 名称: '业务 ' + svc + ' 第 ' + (i + 1) + ' 条', 状态: i % 2 ? '正常' : '停用' });
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 0, data: { list, total, svc, page, size } }));
+        return;
+      }
+
+      /* 一次改多个参数的测试接口：svc / region 为普通参数，limitCount 故意不按「每页数量」命名（不会被自动识别） */
+      if (p === '/api/search-multi' && req.method === 'POST') {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const sp = new URLSearchParams(raw);
+        const svc = sp.get('svc') || '';
+        const region = sp.get('region') || '';
+        const limit = Math.max(0, Math.min(20, Number(sp.get('limitCount') || 2)));
+        const known = { 'SVC-1001': 1, 'SVC-2002': 1, 'SVC-3003': 1 };
+        const n = known[svc] ? limit : 0;
+        const list = [];
+        for (let i = 0; i < n; i++) {
+          list.push({ 区域: region, 服务: svc, 序号: i + 1, 备注: region + ' / ' + svc + ' / 第 ' + (i + 1) + ' 条' });
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 0, data: { list, svc, region, limitCount: limit } }));
         return;
       }
 

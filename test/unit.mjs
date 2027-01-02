@@ -105,6 +105,39 @@ check('analyzeText 解析 JSON 并探测到 list 表', analyzed.kind === 'json' 
 const slim = FLAT.slimTables(mapTables);
 check('slimTables 只保留元数据', slim[0].path === 'data' && slim[0].rows === 3 && slim[0].data === undefined && slim[0].columns === undefined);
 
-/* 6. 分页参数识别（popup 内逻辑的纯函数等价验证由 e2e 覆盖） */
+/* 6. 单元格嵌套 JSON 下钻识别 */
+const nestedObj = FLAT.parseNestedJson('{"owner":{"name":"张三"},"items":[{"sku":"S1"}]}');
+check('字符串形式的 JSON 对象可识别为下钻值', nestedObj && nestedObj.owner.name === '张三' && Array.isArray(nestedObj.items), JSON.stringify(nestedObj));
+const nestedArr = FLAT.parseNestedJson('["重点", "续约"]');
+check('字符串形式的 JSON 数组可识别为下钻值', Array.isArray(nestedArr) && nestedArr[1] === '续约', JSON.stringify(nestedArr));
+check('普通文本 / 数字 / 空值不会误判为 JSON', FLAT.parseNestedJson('普通文本') === null && FLAT.parseNestedJson('123') === null && FLAT.parseNestedJson('') === null && FLAT.parseNestedJson(null) === null && FLAT.parseNestedJson(42) === null);
+check('残缺 JSON 字符串不会误判', FLAT.parseNestedJson('{"a":1') === null && FLAT.parseNestedJson('[1,2') === null && FLAT.parseNestedJson('{不是 JSON}') === null);
+check('已是对象 / 数组的值原样返回', FLAT.parseNestedJson({ a: 1 }).a === 1 && FLAT.parseNestedJson([1, 2]).length === 2);
+const nestedBig = FLAT.parseNestedJson('{"orderNo":1234567890123456789}');
+check('下钻识别保留大整数字符串精度', nestedBig.orderNo === '1234567890123456789', String(nestedBig.orderNo));
+
+/* 6.1 主表「全部展开」（flattenAllRows：类似 pandas json_normalize + explode） */
+const faRows = [
+  { id: 'C1', ext: { level: 'A', tags: ['重点', '续约'] }, detail: '{"owner":{"name":"张三"},"items":[{"sku":"S1","qty":2},{"sku":"S2","qty":1}]}', memo: 'x' },
+  { id: 'C2', ext: { level: 'B', tags: ['新签'] }, detail: '{"owner":{"name":"李四"},"items":[{"sku":"S3","qty":5}]}', memo: 'y' }
+];
+const fa = FLAT.flattenAllRows(faRows);
+check('全部展开：嵌套对象/JSON 字符串拆成点路径列，对象数组每项一行',
+  fa.columns.join(',') === 'id,ext.level,ext.tags,detail.owner.name,detail.items.sku,detail.items.qty,memo' &&
+  fa.rows.length === 3 && fa.rows[0][0] === 'C1' && fa.rows[0][3] === '张三' &&
+  fa.rows[0][4] === 'S1' && fa.rows[1][4] === 'S2' && fa.rows[2][4] === 'S3',
+  JSON.stringify(fa.columns) + ' rows=' + fa.rows.length);
+check('全部展开：标量数组保留 JSON 文本不拆行', fa.rows[0][2] === '["重点","续约"]' && fa.rows[2][2] === '["新签"]', String(fa.rows[0][2]));
+const faEmpty = FLAT.flattenAllRows([{ a: [], b: {}, c: null, d: [{ x: 1 }, {}] }]);
+check('全部展开：空数组/空对象/空值占位且对象数组空项不丢行',
+  faEmpty.rows.length === 2 && faEmpty.rows[0][0] === '[]' && faEmpty.rows[0][1] === '{}' &&
+  faEmpty.rows[0][2] === '' && faEmpty.rows[0][3] === 1 && faEmpty.rows[1][3] === '',
+  JSON.stringify(faEmpty));
+const faBig = FLAT.flattenAllRows([{ n: '1234567890123456789' }]);
+check('全部展开：大整数字符串保真', faBig.rows[0][0] === '1234567890123456789', String(faBig.rows[0][0]));
+const faCap = FLAT.flattenAllRows([{ id: 1, list: [{ a: 1 }, { a: 2 }, { a: 3 }] }, { id: 2, list: [{ a: 4 }] }], { maxRows: 2 });
+check('全部展开：超过行上限时截断并标记 truncated', faCap.rows.length === 2 && faCap.truncated === true && faCap.sourceRows === 2, JSON.stringify({ rows: faCap.rows.length, truncated: faCap.truncated }));
+
+/* 7. 分页参数识别（popup 内逻辑的纯函数等价验证由 e2e 覆盖） */
 console.log(failed ? '\n有 ' + failed + ' 项失败' : '\n全部通过');
 process.exit(failed ? 1 : 0);
