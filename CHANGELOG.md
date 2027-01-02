@@ -31,6 +31,7 @@
 
 - **细节修复**：宽屏列表较窄时，分组头的站点分类 / 标签角标不再被挤压截断（角标完整显示，空间不足时自动换行）；扩展图标换成干净无水印的移动蓝版本（16 / 32 / 48 / 128）；新增 `docs/privacy.html` 隐私政策页与 `test/store-shots.mjs` 商店素材生成脚本。
 - **中文本地化声明**：新增 `_locales/zh_CN/messages.json`，`manifest.json` 设置 `default_locale: zh_CN` 并将名称 / 描述改为 `__MSG_extName__` / `__MSG_extDesc__`，浏览器扩展管理与 Edge / Chrome 商店后台可正确识别为「中文（简体）」而非默认英语（美国）；`打包crx.sh` 同步打包 `_locales`。
+- **文档素材**：四套主题截图统一为 900×760 并用真实森林绿主题重拍（新增 `docs/screenshot-theme-green.png`，README 的「森林绿」一列不再复用 `screenshot-popup.png`）；新增 `test/theme-shots.mjs` 可一键重生成四套主题截图。
 
 ## 1.15.0
 - **改参数重发支持一次改多个参数**：「改哪个参数」下方新增 **＋ 再改一个参数**（默认只有 1 行，可继续添加 / 逐行移除），用于一次改多个参数，或**每页数量没被自动识别时手动加一个参数兜底**（如 `limitCount`、`pageNum` 之外的 `size` 变体）。

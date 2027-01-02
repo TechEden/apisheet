@@ -40,7 +40,7 @@
 
 | 移动蓝（默认） | 森林绿 | 极光紫 | 琥珀橙 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshot-theme-blue.png" width="240" /> | <img src="docs/screenshot-popup.png" width="240" /> | <img src="docs/screenshot-theme-violet.png" width="240" /> | <img src="docs/screenshot-theme-amber.png" width="240" /> |
+| <img src="docs/screenshot-theme-blue.png" width="240" /> | <img src="docs/screenshot-theme-green.png" width="240" /> | <img src="docs/screenshot-theme-violet.png" width="240" /> | <img src="docs/screenshot-theme-amber.png" width="240" /> |
 
 > 更多截图：`docs/screenshot-standalone.png`（大屏模式）、`docs/screenshot-expanded.png`（展开层级）、`docs/screenshot-menu.png`（操作菜单）、`docs/screenshot-replay.png`（改参数重发）、`docs/screenshot-batch.png`（批量值循环查询）、`docs/screenshot-batch-result.png`（批量合并结果）、`docs/screenshot-multi-param.png`（一次改多个参数）、`docs/screenshot-import.png`（从表格批量导入）、`docs/screenshot-drill.png`（JSON 下钻）、`docs/screenshot-flatten.png`（主表全部展开）、`docs/screenshot-settings.png`（设置面板）、`docs/screenshot-guide.png`（使用说明页）、`docs/screenshot-dark.png`（暗色模式）、`docs/screenshot-narrow.png`（窄屏侧栏）。当前版本：**1.16.0**。
 
