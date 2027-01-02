@@ -263,6 +263,16 @@ CHROME_PATH=/path/to/chromium node e2e-v117.mjs
 
 欢迎提 Issue 和 PR：新功能、Bug 修复、兼容性反馈都可以。提交前请先跑一遍 `test/unit.mjs` 与各端到端脚本（见「测试」），并保持「纯本地、零远程代码、零网络请求」的原则；新增测试数据请只用明显虚构的占位值。
 
+## 联系作者
+
+使用中遇到问题、想反馈 Bug 或交流场景，可以扫码加微信（请备注 **ApiSheet**）：
+
+<p align="center">
+  <img src="docs/wechat-qr.png" alt="作者微信二维码" width="200" />
+</p>
+
+也可以直接提 [Issue](https://github.com/TechEden/apisheet/issues)，或通过 [演示页](https://techeden.github.io/apisheet/demo.html) / [隐私政策](https://techeden.github.io/apisheet/privacy.html) 先自行确认功能与数据说明。
+
 ## 许可
 
 [MIT](LICENSE) © 2026 TechEden
